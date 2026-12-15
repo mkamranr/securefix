@@ -924,7 +924,9 @@ def test_thinking_mode_per_analysis(client, fake_services, monkeypatch):
     head = [c.value for c in ws["Findings"][1]]
     row = [c.value for c in ws["Findings"][2]]
     assert head[3] == "Confidence" and isinstance(row[3], float)
-    assert row[head.index("Analysis time (s)")] > 0 and row[head.index("Tokens generated")] >= 120
+    # The report rounds to 0.1 s; against the fake model a finding can take only a few hundredths of a second.
+    assert row[head.index("Analysis time (s)")] in {round(f["duration_s"], 1) for f in job["findings"]}
+    assert row[head.index("Tokens generated")] >= 120
     copied_ws = load_workbook(BytesIO(client.get(f"/jobs/{again}/report.xlsx").content))["Findings"]
     assert copied_ws.cell(2, head.index("Analysis time (s)") + 1).value in (None, "")
 
