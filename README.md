@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/mkamranr/securefix/actions/workflows/ci.yml"><img alt="CI/CD" src="https://github.com/mkamranr/securefix/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-2f7cf6"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-2f7cf6?logo=python&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-web-2f7cf6?logo=fastapi&logoColor=white">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-db-2f7cf6?logo=postgresql&logoColor=white">
@@ -115,3 +117,15 @@ token under **Settings** and starts from **Analyze Commit**.
 
 Python 3.12 · FastAPI · SQLAlchemy · PostgreSQL · Jinja2 with plain JavaScript · vLLM (OpenAI-compatible API) ·
 GitLab REST and GraphQL · semgrep · openpyxl · ldap3 · Docker Compose · nginx
+
+## CI/CD
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests on SQLite and PostgreSQL and
+builds the Docker image on every push and pull request. Pushing a version tag, e.g. `git tag v1.2.0-p14 && git push
+origin v1.2.0-p14`, also builds the code patch and publishes it with its SHA-256 checksum as a GitHub Release, ready to
+carry into the air-gapped network.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Bundled third-party assets keep their own licenses; see
+[NOTICE](NOTICE).

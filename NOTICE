@@ -1,0 +1,11 @@
+SecureFix
+Copyright 2026 mkamranr
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It bundles the following third-party assets, served by the app because the server has no internet access:
+
+- Tabler 1.6.1, including Bootstrap 5 (https://tabler.io), MIT License, in app/static/vendor/tabler
+- Tabler Icons 3.49.0 (https://tabler.io/icons), MIT License, in app/static/icons.svg; see
+  app/static/vendor/tabler/LICENSE-icons.txt
+- Inter font (https://rsms.me/inter), SIL Open Font License 1.1, see app/static/vendor/inter/LICENSE.txt
