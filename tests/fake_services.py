@@ -118,7 +118,12 @@ def issues(search: str = ""):
 
 
 # Group the security team is picked from. NO_ACCESS: members GitLab won't assign (no access to project 1).
-GROUPS = [{"id": 50, "full_path": "sec/team", "full_name": "Security / Team"}]
+GROUPS = [{"id": 50, "full_path": "sec/team", "full_name": "Security / Team"},
+          {"id": 60, "full_path": "dev/apps", "full_name": "Dev / Apps"},  # where projects are requested
+          {"id": 70, "full_path": "it/gitlab-admins", "full_name": "IT / GitLab admins"}]  # project admins
+ADMIN_MEMBERS = [{"id": 1, "username": "alice", "name": "Alice Admin", "state": "active"},
+                 {"id": 11, "username": "sam", "name": "Sam Lee", "state": "active"}]
+PUBLIC_EMAILS = {1: "alice@corp.test"}  # sam has no public email
 GROUP_MEMBERS = [{"id": 11, "username": "sam", "name": "Sam Lee", "state": "active"},
                  {"id": 12, "username": "tia", "name": "Tia Ng", "state": "active"},
                  {"id": 13, "username": "uma", "name": "Uma Roy", "state": "active"},
@@ -132,6 +137,56 @@ def groups(search: str = ""): return [g for g in GROUPS if search in g["full_pat
 
 @gitlab.get("/api/v4/groups/50/members/all")
 def group_members(page: int = 1): return GROUP_MEMBERS if page == 1 else []
+
+
+@gitlab.get("/api/v4/groups/70/members/all")
+def admin_members(page: int = 1): return ADMIN_MEMBERS if page == 1 else []
+
+
+@gitlab.get("/api/v4/groups/{gid}")
+def group(gid: int):
+    found = next((g for g in GROUPS if g["id"] == gid), None)
+    return found or JSONResponse({"message": "404 Group Not Found"}, status_code=404)
+
+
+@gitlab.get("/api/v4/groups/{gid}/projects")
+def group_projects(gid: int, search: str = ""):
+    """Projects directly in a group: EXISTING_PATHS, created ones, and state["group_projects"] [{group_id, name, path}]."""
+    group_path = next((g["full_path"] for g in GROUPS if g["id"] == gid), "")
+    found = [{"name": p.rsplit("/", 1)[1].title(), "path": p.rsplit("/", 1)[1]}
+             for p in EXISTING_PATHS if p.rsplit("/", 1)[0] == group_path]
+    found += [{"name": p["name"], "path": p["path"]} for p in gitlab.state.get("created_projects", [])
+              if p["namespace_id"] == gid]
+    found += [p for p in gitlab.state.get("group_projects", []) if p["group_id"] == gid]
+    s = search.lower()
+    return [{"id": 800 + i, "name": p["name"], "path": p["path"], "path_with_namespace": f"{group_path}/{p['path']}"}
+            for i, p in enumerate(found) if s in p["name"].lower() or s in p["path"].lower()]
+
+
+@gitlab.get("/api/v4/groups/{gid}/subgroups")
+def group_subgroups(gid: int, search: str = ""):
+    return [{"id": 700 + i, "path": g["path"], "name": g["path"]}
+            for i, g in enumerate(gitlab.state.get("subgroups", []))
+            if g["group_id"] == gid and search.lower() in g["path"].lower()]
+
+
+@gitlab.get("/api/v4/users/{uid}")
+def other_user(uid: int):
+    return {"id": uid, "username": f"u{uid}", "public_email": PUBLIC_EMAILS.get(uid, "")}
+
+
+@gitlab.post("/api/v4/projects")
+async def create_project(request: Request):
+    """Records what the app asked for; with state["create_forbidden"] GitLab refuses, as for a Developer."""
+    if gitlab.state.get("create_forbidden"):
+        return JSONResponse({"message": "403 Forbidden"}, status_code=403)
+    body = await request.json()
+    gitlab.state.setdefault("created_projects", []).append(body)
+    group_path = next(g["full_path"] for g in GROUPS if g["id"] == body["namespace_id"])
+    full = f"{group_path}/{body['path']}"
+    return {"id": 900 + len(gitlab.state["created_projects"]), "path_with_namespace": full, "default_branch": "main",
+            "web_url": f"http://gl/{full}", "http_url_to_repo": f"http://gl/{full}.git",
+            "ssh_url_to_repo": f"git@gl:{full}.git"}
 
 
 def _assignees(ids: list[int]) -> list[dict]:
@@ -279,6 +334,17 @@ def token(grant_type: str = Form(...), client_id: str = Form(""), client_secret:
         revoke(old_access)
         return _issue(account)
     return JSONResponse({"error": "invalid_grant"}, status_code=400)
+
+
+EXISTING_PATHS = {"dev/apps/existing"}
+
+
+@gitlab.get("/api/v4/projects/{full:path}")  # last: GET /projects/<url-encoded group/name>, after every /projects/1/... route
+def project_by_path(full: str):
+    created = {f"dev/apps/{p['path']}" for p in gitlab.state.get("created_projects", [])}
+    if full in EXISTING_PATHS | created:
+        return {"id": 999, "path_with_namespace": full}
+    return JSONResponse({"message": "404 Project Not Found"}, status_code=404)
 
 
 gitlab.state = {}

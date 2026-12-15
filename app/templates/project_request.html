@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Request #{{ req.id }} · {{ req.full_path }} · SecureFix{% endblock %}
+{% block content %}
+{{ ui.page_header(req.full_path, 'Project request #' ~ req.id ~ ' by ' ~ (req.requester.display_name or req.requester.username) ~ ', ' ~ (req.created_at | ago) ~ '.', 'Project requests') }}
+{{ ui.flash(saved, error) }}
+
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Request</h2>
+        <div class="card-actions"><span class="state state-{{ req.status }}" id="req-status">{{ statuses[req.status] }}</span></div>
+      </div>
+      <div class="card-body">
+        <dl class="row mb-0">
+          <dt class="col-5">Group or sub-group</dt><dd class="col-7">{{ req.group_path }}</dd>
+          <dt class="col-5">Name</dt><dd class="col-7">{{ req.name }}</dd>
+          <dt class="col-5">Address</dt><dd class="col-7"><code>{{ req.full_path }}</code></dd>
+          {% if req.description %}<dt class="col-5">Description</dt><dd class="col-7">{{ req.description }}</dd>{% endif %}
+          <dt class="col-5">Requested on</dt><dd class="col-7">{{ req.created_at | ago }}</dd>
+          <dt class="col-5">Requested by</dt><dd class="col-7">{{ req.requester.display_name or req.requester.username }}{% if req.requester.email %} <span class="text-secondary small">{{ req.requester.email }}</span>{% endif %}</dd>
+          {% if req.decider %}<dt class="col-5">{{ 'Rejected' if req.status == 'rejected' else 'Approved' }} by</dt><dd class="col-7">{{ req.decider.display_name or req.decider.username }}, {{ req.decided_at | ago }}</dd>{% endif %}
+          {% if req.reason %}<dt class="col-5">{{ 'Remarks' if req.status == 'rejected' else 'GitLab said' }}</dt><dd class="col-7">{{ req.reason }}</dd>{% endif %}
+          {% if req.web_url %}<dt class="col-5">Project</dt><dd class="col-7"><a href="{{ req.web_url }}" target="_blank" rel="noopener">{{ req.web_url }} {{ icon('external') }}</a></dd>{% endif %}
+        </dl>
+      </div>
+      {% if can_decide or can_cancel %}
+      <div class="card-footer{% if decide %} sf-decide sf-decide-{{ decide }}{% endif %}" id="decide">
+        {% if can_decide %}
+        {% if decide %}
+        <p class="sf-decide-banner" id="decide-banner">{{ icon('info', 'i me-1') }}You chose <strong>{{ 'Approve' if decide == 'approve' else 'Reject' }}</strong> in the email. Check the request, then {{ 'confirm below' if decide == 'approve' else 'add your remarks and reject it' }}. Nothing has been decided yet.</p>
+        {% endif %}
+        {% if duplicate %}
+        <div class="alert alert-warning" id="duplicate-warning">{{ icon('alert-triangle', 'i me-1') }}{{ duplicate }} The project can't be created with this name; reject the request with remarks so the requester can ask again.</div>
+        {% endif %}
+        <form method="post" action="/projects/requests/{{ req.id }}/approve" class="mb-3"
+              data-confirm="Create {{ req.full_path }} in GitLab with your GitLab token?">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn btn-success w-100" id="approve-btn"{% if duplicate %} disabled{% endif %}{% if decide == 'approve' and not duplicate %} autofocus{% endif %}>{{ icon('check', 'i me-1') }}{{ 'Try again: approve and create' if req.status == 'failed' else 'Approve and create the project' }}</button>
+          <div class="form-hint mt-1">The project is created with your GitLab token, so you need the Maintainer or Owner role in {{ req.group_path }}.</div>
+        </form>
+        <form method="post" action="/projects/requests/{{ req.id }}/reject">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label class="form-label required" for="reject-reason">Remarks for rejecting</label>
+          <textarea class="form-control mb-2" id="reject-reason" name="reason" rows="3" maxlength="2000" required placeholder="Why the request is rejected, and what to change. Sent to the requester."{% if decide == 'reject' or (decide == 'approve' and duplicate) %} autofocus{% endif %}></textarea>
+          <button class="btn btn-outline-danger w-100" id="reject-btn">{{ icon('x', 'i me-1') }}Reject the request</button>
+        </form>
+        {% endif %}
+        {% if can_cancel %}
+        <form method="post" action="/projects/requests/{{ req.id }}/cancel" data-confirm="Cancel this request?"{% if can_decide %} class="mt-3"{% endif %}>
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn w-100">Cancel my request</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="col-lg-7">
+    {% if steps %}
+    <div class="card sf-steps" id="push-steps">
+      <div class="card-header"><h2 class="card-title">Push your code</h2></div>
+      <div class="card-body">
+        <p class="alert alert-info">{{ icon('lock', 'i me-1') }}{{ protected_note }}</p>
+        {% for s in steps %}
+        <h3 class="mt-3">{{ s.title }}</h3>
+        <p class="text-secondary">{{ s.intro }}</p>
+        <div class="position-relative">
+          <pre id="step-{{ loop.index }}">{{ s.commands }}</pre>
+          <button type="button" class="btn btn-sm sf-copy" data-copy="step-{{ loop.index }}">Copy</button>
+        </div>
+        {% endfor %}
+        <h3 class="mt-3">Then open a merge request</h3>
+        <p class="mb-0">After pushing, <a href="{{ mr_url }}" target="_blank" rel="noopener">open a merge request from <code>{{ feature }}</code> into <code>main</code> {{ icon('external') }}</a>.
+        {% if req.ssh_url %}<br><span class="text-secondary small">Using SSH keys? Use <code>{{ req.ssh_url }}</code> in place of the HTTPS address.</span>{% endif %}</p>
+      </div>
+    </div>
+    {% else %}
+    <div class="card">
+      <div class="card-body empty">
+        {% if req.status in ('pending', 'creating') %}The steps to push your code appear here, and are emailed to {{ req.requester.display_name or req.requester.username }}, once a project admin approves the request.
+        {% elif req.status == 'failed' %}GitLab didn't create the project. A project admin can approve the request again once the problem is fixed.
+        {% elif req.status == 'rejected' %}This request was rejected.
+        {% else %}This request was cancelled.{% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/projects.js"></script>{% endblock %}

@@ -150,6 +150,34 @@ class Finding(Base):
     job: Mapped[AnalysisJob] = relationship(back_populates="findings")
 
 
+class ProjectRequest(Base):
+    """A request for a new GitLab project. A project admin approves it and the project is created with their token,
+    with `main` initialized (GitLab protects it); the requester then pushes their code to a `feature` branch."""
+    __tablename__ = "project_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requester_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    group_id: Mapped[int] = mapped_column(Integer)
+    group_path: Mapped[str] = mapped_column(String(500))
+    name: Mapped[str] = mapped_column(String(255))
+    path: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)  # pending|creating|created|rejected|failed|cancelled
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="")  # why it was rejected, or GitLab's error when creating failed
+    gitlab_project_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    web_url: Mapped[str] = mapped_column(Text, default="")
+    http_url: Mapped[str] = mapped_column(Text, default="")
+    ssh_url: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    requester: Mapped[User] = relationship(foreign_keys=[requester_id])
+    decider: Mapped[User | None] = relationship(foreign_keys=[decided_by])
+
+    @property
+    def full_path(self) -> str:
+        return f"{self.group_path}/{self.path}"
+
+
 _connect_args = {"check_same_thread": False, "timeout": 30} if settings.db_url.startswith("sqlite") else {}
 engine = create_engine(settings.db_url, connect_args=_connect_args, pool_pre_ping=True)
 

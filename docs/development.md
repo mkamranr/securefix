@@ -36,6 +36,9 @@ app/
   prompts.py          system prompts, JSON schemas, GitLab note format
   worker.py           database-backed job queue and worker threads
   security.py         password hashing, token encryption
+  project_requests.py project requests: GitLab path rules, push steps, notification emails
+  project_admins.py   the project admins (approvers) picked from a GitLab group, and their emails
+  mailer.py           SMTP settings and sending (in the background)
   db.py, config.py
   templates/, static/ server-rendered pages and plain JavaScript, no external assets
 deploy/               docker-compose.yml, nginx.conf, .env.example, install.sh (copied into the bundle)

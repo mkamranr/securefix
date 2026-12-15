@@ -1263,3 +1263,206 @@ def test_issue_created_from_vulnerability(client, fake_services):
     finally:
         gl.state.pop("old_gitlab", None)
         gl.state["issues"] = saved_issues
+
+
+def test_project_request_flow(client, fake_services, monkeypatch):
+    """A developer requests a project; the project admins are emailed; one approves and the project is created with
+    their token and `main` initialized; the requester is emailed the steps to push to a feature branch."""
+    from sqlalchemy import update
+    from app import mailer
+    from app.db import SessionLocal, User
+    from app.main import app
+    sent = []
+    monkeypatch.setattr(mailer, "BACKGROUND", False)
+    monkeypatch.setattr(mailer, "_deliver", lambda cfg, msg: sent.append(msg))
+    gl = fake_services.gitlab
+    gl.state["created_projects"] = []
+
+    def text(msg):
+        return msg.get_body(("plain",)).get_content()
+
+    def request_id(r):
+        return int(r.headers["location"].split("?")[0].rsplit("/", 1)[1])
+
+    # Admin › Email: validated, saved, tested.
+    token = csrf(client, "/admin/email")
+    assert "Mail server (SMTP)" in client.get("/admin/email").text
+    r = client.post("/admin/email", data={"csrf": token, "host": "smtp.corp.test", "port": "25", "security": "none",
+                                          "from_addr": "not-an-address"})
+    assert "must be an email address" in r.text
+    r = client.post("/admin/email", data={"csrf": token, "host": "smtp.corp.test", "port": "25", "security": "none",
+                                          "from_addr": "securefix@corp.test", "password": "relay-secret",
+                                          "app_url": "https://securefix.test"})
+    assert "Email settings saved." in r.text and "relay-secret" not in r.text
+    r = client.post("/admin/email/test", data={"csrf": token, "to": "ops@corp.test"})
+    assert "Test email sent to ops@corp.test" in r.text and sent[-1]["To"] == "ops@corp.test"
+    assert sent[-1]["From"] == "securefix@corp.test"
+
+    client.post("/admin/users", data={"username": "rita", "password": "rita long password", "csrf": token})
+    client.post("/admin/users", data={"username": "otto", "password": "otto long password", "csrf": token})
+    with SessionLocal() as db:
+        db.execute(update(User).where(User.username == "rita").values(email="rita@corp.test"))
+        db.commit()
+
+    with TestClient(app) as rita, TestClient(app) as otto:
+        rita.post("/login", data={"username": "rita", "password": "rita long password", "csrf": csrf(rita, "/login")})
+        rita.post("/settings/token", data={"token": fake_services.BOB_TOKEN, "token_type": "access_token",
+                                           "csrf": csrf(rita, "/settings")})
+        otto.post("/login", data={"username": "otto", "password": "otto long password", "csrf": csrf(otto, "/login")})
+        rt = csrf(rita, "/projects/new")
+        assert "No project admins are set" in rita.get("/projects/new").text
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Billing API"})
+        assert "No project admins are set" in r.text
+
+        # Admin › Project admins: alice's own GitLab account and sam; sam has no email anywhere.
+        r = client.post("/admin/project-admins", data={"csrf": token, "group_id": "70", "group_path": "it/gitlab-admins",
+                                                       "member": ["1", "11"]})
+        assert "Project admins saved: 2 people." in r.text and "No email address was found for @sam" in r.text
+        assert "alice@corp.test" in r.text
+        assert rita.post("/admin/project-admins", data={"csrf": rt, "group_id": "70", "member": ["2"]}).status_code == 403
+
+        # The request form: the user's groups, name checks, existing projects.
+        assert [g["path"] for g in rita.get("/api/project-requests/groups?search=dev").json()] == ["dev/apps"]
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "-bad"})
+        assert "starting with a letter, digit or underscore" in r.text
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "", "name": "Billing API"})
+        assert "Pick the group" in r.text
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Billing API", "description": " "})
+        assert "Describe what the project is for" in r.text
+        assert 'name="description" rows="4" maxlength="2000" required' in r.text
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Existing", "description": "x"})
+        assert "A project already exists at dev/apps/existing" in r.text
+        gl.state["subgroups"] = [{"group_id": 60, "path": "tools"}]
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Tools", "description": "x"})
+        assert "A sub-group already uses the address dev/apps/tools" in r.text
+
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "  Billing   API ",
+                                             "description": "Invoices"}, follow_redirects=False)
+        assert r.status_code == 303
+        rid = request_id(r)
+        page = rita.get(r.headers["location"]).text
+        assert "dev/apps/billing-api" in page and "Waiting for approval" in page and "project admins were emailed" in page
+        assert f"/projects/requests/{rid}/approve" not in page and f"/projects/requests/{rid}/cancel" in page
+        mail = sent[-1]
+        assert mail["To"] == "alice@corp.test" and mail["Subject"] == "Project request: dev/apps/billing-api from rita"
+        assert mail["Reply-To"] == "rita@corp.test"
+        body, html = text(mail), mail.get_body(("html",)).get_content()
+        for part in (body, html):  # who asked, where, what and why, with the decision links
+            for want in ("rita", "rita@corp.test", "dev/apps", "Billing API", "dev/apps/billing-api", "Invoices",
+                         f"https://securefix.test/projects/requests/{rid}?decide=approve#decide",
+                         f"https://securefix.test/projects/requests/{rid}?decide=reject#decide"):
+                assert want in part, want
+        assert "Requested by" in html and ">Approve</a>" in html and ">Reject</a>" in html
+        r = rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "billing-api", "description": "x"})
+        assert f"dev/apps/billing-api was already requested (request #{rid}" in r.text
+
+        # Only project admins decide; other people don't see the request.
+        assert rita.post(f"/projects/requests/{rid}/approve", data={"csrf": rt}).status_code == 403
+        assert rita.post(f"/projects/requests/{rid}/reject", data={"csrf": rt, "reason": "x"}).status_code == 403
+        assert otto.get(f"/projects/requests/{rid}").status_code == 404
+        assert "billing-api" not in otto.get("/projects/requests?scope=all").text
+        home = client.get("/").text
+        assert "sf-count" in home and "/projects/requests?scope=waiting" in home
+        assert "dev/apps/billing-api" in client.get("/projects/requests?scope=waiting").text
+
+        # GitLab refuses (the approver isn't Maintainer there): failed, the team is told, and it can be approved again.
+        gl.state["create_forbidden"] = True
+        try:
+            r = client.post(f"/projects/requests/{rid}/approve", data={"csrf": token})
+        finally:
+            gl.state["create_forbidden"] = False
+        assert "Maintainer or Owner role in dev/apps" in r.text and "Creating failed" in r.text
+        assert sent[-1]["Subject"] == "Creating dev/apps/billing-api failed"
+        assert "Try again: approve and create" in r.text
+
+        r = client.post(f"/projects/requests/{rid}/approve", data={"csrf": token})
+        assert "Project dev/apps/billing-api created. rita was emailed the steps" in r.text
+        assert gl.state["created_projects"] == [{
+            "namespace_id": 60, "name": "Billing API", "path": "billing-api", "description": "Invoices",
+            "visibility": "private", "initialize_with_readme": True, "default_branch": "main"}]
+        mail = sent[-1]
+        assert mail["To"] == "rita@corp.test" and mail["Subject"] == "Approved: your project dev/apps/billing-api is ready"
+        body = text(mail)
+        for line in ("git clone http://gl/dev/apps/billing-api.git", "git checkout -b feature",
+                     "git push -u origin feature", "git merge origin/main --allow-unrelated-histories",
+                     "main is protected", "merge_request%5Bsource_branch%5D=feature"):
+            assert line in body, line
+        assert "git push -u origin feature" in mail.get_body(("html",)).get_content()
+        page = rita.get(f"/projects/requests/{rid}").text
+        assert "Push your code" in page and "git clone http://gl/dev/apps/billing-api.git" in page
+        assert "git@gl:dev/apps/billing-api.git" in page
+        r = client.post(f"/projects/requests/{rid}/approve", data={"csrf": token})
+        assert "already created" in r.text and len(gl.state["created_projects"]) == 1
+
+        # Reject needs a reason, which the requester is emailed.
+        rid2 = request_id(rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Scratch",
+                                                           "description": "Tryouts"}, follow_redirects=False))
+        page = client.get(f"/projects/requests/{rid2}?decide=reject").text
+        assert 'id="decide-banner"' in page and "Remarks for rejecting" in page
+        r = client.post(f"/projects/requests/{rid2}/reject", data={"csrf": token, "reason": " "})
+        assert "Add remarks" in r.text
+        r = client.post(f"/projects/requests/{rid2}/reject", data={"csrf": token, "reason": "Use the shared repo"})
+        assert "Request rejected. rita was emailed." in r.text
+        assert sent[-1]["Subject"] == "Rejected: project request dev/apps/scratch"
+        assert "Use the shared repo" in text(sent[-1]) and "Remarks" in text(sent[-1])
+        assert "Use the shared repo" in sent[-1].get_body(("html",)).get_content()
+        page = client.get(f"/projects/requests/{rid2}?decide=approve").text
+        assert "already rejected by alice, so there is nothing to decide" in page and 'id="approve-btn"' not in page
+        assert "already rejected" in client.post(f"/projects/requests/{rid2}/approve", data={"csrf": token}).text
+
+        # Approving checks again that the name and address are free: a project made in GitLab meanwhile (same name in
+        # another case, or the same path) blocks it, the request keeps waiting, and nothing is created or emailed.
+        rid4 = request_id(rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Ledger",
+                                                           "description": "Bookkeeping"}, follow_redirects=False))
+        before = (len(sent), len(gl.state["created_projects"]))
+        gl.state["group_projects"] = [{"group_id": 60, "name": "LEDGER", "path": "ledger-old"}]
+        page = client.get(f"/projects/requests/{rid4}?decide=approve").text
+        assert 'id="duplicate-warning"' in page and 'A project named &#34;LEDGER&#34; already exists in dev/apps' in page
+        assert re.search(r'id="approve-btn" disabled', page)
+        r = client.post(f"/projects/requests/{rid4}/approve", data={"csrf": token})
+        assert 'Not created: A project named &#34;LEDGER&#34; already exists' in r.text and "Waiting for approval" in r.text
+        gl.state["group_projects"] = [{"group_id": 60, "name": "Old books", "path": "ledger"}]
+        r = client.post(f"/projects/requests/{rid4}/approve", data={"csrf": token})
+        assert "Not created: A project already exists at dev/apps/ledger." in r.text
+        assert (len(sent), len(gl.state["created_projects"])) == before
+        gl.state["group_projects"] = []
+        page = client.get(f"/projects/requests/{rid4}?decide=approve").text
+        assert 'id="duplicate-warning"' not in page and re.search(r'id="approve-btn" autofocus', page)
+        assert 'id="decide-banner"' not in rita.get(f"/projects/requests/{rid4}?decide=approve").text
+
+        # An email link opened while signed out (or from webmail, without the SameSite=Strict session cookie):
+        # a same-site hop to /resume, sign-in, then back to the link. Only paths in this app are followed.
+        with TestClient(app) as anon:
+            link = f"/projects/requests/{rid4}?decide=approve"
+            r = anon.get(link, follow_redirects=False)
+            assert r.status_code == 200 and 'url=/resume' in r.text and anon.cookies.get("vt_next").strip('"') == link
+            r = anon.get("/resume", follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/login"
+            r = anon.post("/login", data={"username": "rita", "password": "rita long password",
+                                          "csrf": csrf(anon, "/login")}, follow_redirects=False)
+            assert r.headers["location"] == link and not anon.cookies.get("vt_next")
+            assert anon.get("/resume", follow_redirects=False).headers["location"] == "/"
+        for bad in ("//evil.test/x", "/\\evil.test", "https://evil.test/"):
+            with TestClient(app) as anon:
+                anon.cookies.set("vt_next", bad)
+                r = anon.post("/login", data={"username": "rita", "password": "rita long password",
+                                              "csrf": csrf(anon, "/login")}, follow_redirects=False)
+                assert r.headers["location"] == "/", bad
+
+        # The requester can cancel a pending request; no one else can.
+        rid3 = request_id(rita.post("/projects/new", data={"csrf": rt, "group_id": "60", "name": "Temp",
+                                                           "description": "Short-lived"}, follow_redirects=False))
+        assert client.post(f"/projects/requests/{rid3}/cancel", data={"csrf": token}).status_code == 403
+        assert "Request cancelled." in rita.post(f"/projects/requests/{rid3}/cancel", data={"csrf": rt}).text
+        mine = rita.get("/projects/requests").text
+        assert all(p in mine for p in ("dev/apps/billing-api", "dev/apps/scratch", "dev/apps/temp"))
+
+
+def test_project_path_rules():
+    from app.project_requests import check_name, slugify
+    assert slugify("  Billing   API ") == "billing-api"
+    assert slugify("My.Project__v2") == "my.project_v2"
+    assert slugify("Tools.git") == "tools"
+    assert slugify("Tools.git.atom") == "tools"
+    assert check_name("Billing API") is None and check_name("_internal") is None
+    assert check_name("") and check_name("-x") and check_name("!!!")

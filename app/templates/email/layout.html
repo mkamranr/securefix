@@ -1,0 +1,103 @@
+{#- Email layout: tables and inline styles only, no images or external assets, so it looks the same in Outlook,
+    webmail and mobile clients, and nothing has to be fetched from outside the network. -#}
+{%- set pill_colors = {"new": ("#fff4e5", "#a15c00"), "ok": ("#e6f6ec", "#1a7f37"), "bad": ("#fdecec", "#b42318"),
+                       "muted": ("#eef0f3", "#475467")} -%}
+{%- set note_colors = {"bad": ("#fdecec", "#b42318"), "ok": ("#e6f6ec", "#1a7f37"), "info": ("#eef4ff", "#1d4ed8"),
+                       "muted": ("#f4f5f7", "#475467")} -%}
+{%- set button_colors = {"approve": ("#1a7f37", "#ffffff"), "reject": ("#b42318", "#ffffff"),
+                         "primary": ("#1d4ed8", "#ffffff"), "neutral": ("#ffffff", "#1f2937")} -%}
+{%- set font = "font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;" -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ title }}</title>
+</head>
+<body style="margin:0;padding:0;background:#f2f4f7;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f2f4f7;">
+<tr><td align="center" style="padding:24px 12px;">
+  <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #e4e7ec;border-radius:8px;{{ font }}color:#1f2937;">
+    <tr><td style="background:#0f172a;border-radius:8px 8px 0 0;padding:16px 28px;{{ font }}">
+      <span style="font-size:17px;font-weight:700;color:#ffffff;letter-spacing:.2px;">SecureFix</span>
+      <span style="font-size:14px;color:#cbd5e1;">&nbsp;·&nbsp;{{ section or "Project requests" }}</span>
+    </td></tr>
+    <tr><td style="padding:28px 28px 8px 28px;{{ font }}">
+      {%- if pill %}{% set bg, fg = pill_colors.get(pill[1], pill_colors.muted) %}
+      <span style="display:inline-block;background:{{ bg }};color:{{ fg }};font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:4px 10px;border-radius:12px;">{{ pill[0] }}</span>
+      {%- endif %}
+      <h1 style="margin:12px 0 0 0;font-size:21px;line-height:1.35;font-weight:700;color:#0f172a;">{{ title }}</h1>
+    </td></tr>
+    {%- for p in intro or [] %}
+    <tr><td style="padding:8px 28px 0 28px;font-size:15px;line-height:1.55;{{ font }}">{{ p }}</td></tr>
+    {%- endfor %}
+
+    {%- if details %}
+    <tr><td style="padding:20px 28px 0 28px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #e4e7ec;border-radius:6px;border-collapse:separate;{{ font }}">
+        {%- for label, value, url in details %}
+        <tr>
+          <td valign="top" style="width:150px;padding:10px 14px;background:#f8fafc;color:#475467;font-size:13px;font-weight:600;{% if not loop.last %}border-bottom:1px solid #e4e7ec;{% endif %}">{{ label }}</td>
+          <td valign="top" style="padding:10px 14px;font-size:14px;line-height:1.5;color:#1f2937;white-space:pre-line;{% if not loop.last %}border-bottom:1px solid #e4e7ec;{% endif %}">
+            {%- if url %}<a href="{{ url }}" style="color:#1d4ed8;text-decoration:none;">{{ value }}</a>{% else %}{{ value }}{% endif -%}
+          </td>
+        </tr>
+        {%- endfor %}
+      </table>
+    </td></tr>
+    {%- endif %}
+
+    {%- if note %}{% set bg, fg = note_colors.get(note[2], note_colors.muted) %}
+    <tr><td style="padding:20px 28px 0 28px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td style="background:{{ bg }};border-left:4px solid {{ fg }};border-radius:4px;padding:12px 16px;{{ font }}">
+          <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:{{ fg }};">{{ note[0] }}</div>
+          <div style="margin-top:4px;font-size:14px;line-height:1.5;color:#1f2937;white-space:pre-line;">{{ note[1] }}</div>
+        </td></tr></table>
+    </td></tr>
+    {%- endif %}
+
+    {%- if buttons %}
+    <tr><td style="padding:24px 28px 0 28px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+        {%- for label, url, tone in buttons %}{% set bg, fg = button_colors.get(tone, button_colors.neutral) %}
+        <td style="padding:0 10px 10px 0;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+            <td align="center" bgcolor="{{ bg }}" style="background:{{ bg }};border-radius:6px;{% if tone not in ('approve', 'reject', 'primary') %}border:1px solid #d0d5dd;{% endif %}">
+              <a href="{{ url }}" style="display:inline-block;padding:11px 22px;{{ font }}font-size:15px;font-weight:600;color:{{ fg }};text-decoration:none;border-radius:6px;">{{ label }}</a>
+            </td></tr></table>
+        </td>
+        {%- endfor %}
+      </tr></table>
+    </td></tr>
+    <tr><td style="padding:4px 28px 0 28px;{{ font }}font-size:12px;line-height:1.6;color:#667085;">
+      {%- for label, url, tone in buttons %}{{ label }}: <a href="{{ url }}" style="color:#667085;word-break:break-all;">{{ url }}</a>{% if not loop.last %}<br>{% endif %}{% endfor -%}
+    </td></tr>
+    {%- endif %}
+
+    {%- for s in steps or [] %}
+    <tr><td style="padding:22px 28px 0 28px;{{ font }}">
+      <div style="font-size:16px;font-weight:700;color:#0f172a;">{{ loop.index }}. {{ s.title }}</div>
+      <div style="margin-top:4px;font-size:14px;line-height:1.5;color:#475467;">{{ s.intro }}</div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:8px;"><tr>
+        <td style="background:#0f172a;border-radius:6px;padding:12px 14px;">
+          <pre style="margin:0;font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.55;color:#e2e8f0;white-space:pre-wrap;word-break:break-all;">{{ s.commands }}</pre>
+        </td></tr></table>
+    </td></tr>
+    {%- endfor %}
+
+    {%- for p in after or [] %}
+    <tr><td style="padding:16px 28px 0 28px;font-size:14px;line-height:1.55;{{ font }}">{{ p }}</td></tr>
+    {%- endfor %}
+
+    <tr><td style="padding:28px 28px 24px 28px;">
+      <div style="border-top:1px solid #e4e7ec;padding-top:14px;{{ font }}font-size:12px;line-height:1.5;color:#98a2b3;">
+        {{ footer or "Sent by SecureFix." }}
+      </div>
+    </td></tr>
+  </table>
+</td></tr>
+</table>
+</body>
+</html>

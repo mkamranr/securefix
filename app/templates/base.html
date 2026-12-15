@@ -52,11 +52,21 @@
             {{ nav('/', 'home', 'Home', path == '/') }}
             {{ nav('/analyze', 'code', 'Analyze commit', path == '/analyze') }}
             {{ nav('/history', 'history', 'History', path.startswith('/history') or path.startswith('/jobs')) }}
+            <li class="nav-item sf-nav-heading" role="presentation">Projects</li>
+            {{ nav('/projects/new', 'folder', 'Request a project', path == '/projects/new') }}
+            <li class="nav-item{{ ' active' if path.startswith('/projects/requests') }}">
+              <a class="nav-link{{ ' active' if path.startswith('/projects/requests') }}" href="/projects/requests{{ '?scope=waiting' if sidebar.requests_waiting }}" {% if path.startswith('/projects/requests') %}aria-current="page"{% endif %}>
+                <span class="nav-link-icon">{{ icon('flag') }}</span><span class="nav-link-title">Project requests</span>
+                {% if sidebar.requests_waiting %}<span class="badge badge-warn sf-count" title="Requests waiting for a project admin">{{ sidebar.requests_waiting }}</span>{% endif %}
+              </a>
+            </li>
             {% if user.is_admin %}
             <li class="nav-item sf-nav-heading" role="presentation">Administration</li>
             {{ nav('/admin/model', 'chip', 'Local model (LLM)', path == '/admin/model') }}
             {{ nav('/admin/gitlab', 'gitlab', 'GitLab sign-in', path == '/admin/gitlab') }}
             {{ nav('/admin/security-team', 'shield', 'Security team', path == '/admin/security-team') }}
+            {{ nav('/admin/project-admins', 'users', 'Project admins', path == '/admin/project-admins') }}
+            {{ nav('/admin/email', 'server', 'Email', path == '/admin/email') }}
             {{ nav('/admin/windows', 'idcard', 'Windows sign-in', path == '/admin/windows') }}
             {{ nav('/admin/users', 'users', 'Users', path == '/admin/users') }}
             {% endif %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Project requests · SecureFix{% endblock %}
+{% block content %}
+{% call ui.page_header('Project requests', 'Requests for new GitLab projects. The 200 most recent are shown.', 'Projects') %}
+  <a class="btn btn-primary" href="/projects/new">{{ icon('folder', 'i me-1') }}Request a project</a>
+{% endcall %}
+{% if approver or user.is_admin %}
+<nav class="btn-group mb-3 filters" aria-label="Which requests">
+  <a class="btn{{ ' active' if scope == 'mine' }}" href="/projects/requests?scope=mine" {% if scope == 'mine' %}aria-current="page"{% endif %}>Mine</a>
+  <a class="btn{{ ' active' if scope == 'waiting' }}" href="/projects/requests?scope=waiting" {% if scope == 'waiting' %}aria-current="page"{% endif %}>Waiting for approval</a>
+  <a class="btn{{ ' active' if scope == 'all' }}" href="/projects/requests?scope=all" {% if scope == 'all' %}aria-current="page"{% endif %}>Everyone</a>
+</nav>
+{% endif %}
+{% if not requests %}
+  <div class="card"><div class="card-body empty">{% if scope == 'waiting' %}Nothing is waiting for approval.{% elif scope == 'mine' %}You haven't requested a project yet. <a href="/projects/new">Request one</a>.{% else %}No project requests yet.{% endif %}</div></div>
+{% else %}
+<div class="card">
+<div class="table-responsive">
+<table class="table table-vcenter card-table sf-table">
+  <thead><tr><th>#</th><th>Project</th><th>Status</th>{% if scope != 'mine' %}<th>Requested by</th>{% endif %}<th>Requested</th><th>Decided by</th></tr></thead>
+  <tbody>
+  {% for r in requests %}
+    <tr>
+      <td><a href="/projects/requests/{{ r.id }}"><strong>#{{ r.id }}</strong></a></td>
+      <td><a href="/projects/requests/{{ r.id }}">{{ r.full_path }}</a><div class="small text-secondary">{{ r.name }}</div></td>
+      <td><span class="state state-{{ r.status }}">{{ statuses[r.status] }}</span></td>
+      {% if scope != 'mine' %}<td>{{ r.requester.display_name or r.requester.username }}</td>{% endif %}
+      <td>{{ r.created_at | ago }}</td>
+      <td>{% if r.decider %}{{ r.decider.display_name or r.decider.username }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+</div>
+{% endif %}
+{% endblock %}

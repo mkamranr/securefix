@@ -132,6 +132,22 @@ li.error { list-style: none; }
 .state-failed { background: var(--sf-real-bg); color: var(--sf-real); }
 .state-running { background: var(--sf-review-bg); color: var(--sf-review); }
 .state-queued { background: var(--sf-accent-soft); color: var(--sf-low); }
+/* Project requests */
+.state-pending { background: var(--sf-accent-soft); color: var(--sf-low); }
+.state-creating { background: var(--sf-review-bg); color: var(--sf-review); }
+.state-created { background: var(--sf-fp-bg); color: var(--sf-fp); }
+.state-rejected { background: var(--sf-real-bg); color: var(--sf-real); }
+.sf-steps pre { white-space: pre-wrap; word-break: break-all; margin: 0; padding: 0.75rem 1rem; border-radius: 6px;
+  background: var(--sf-wait-bg); color: var(--sf-ink); font-size: 0.82rem; }
+.sf-steps .sf-copy { position: absolute; top: 0.4rem; right: 0.4rem; }
+.nav-link .sf-count { margin-left: auto; }
+/* The request page opened from an email's Approve or Reject link */
+.sf-decide { border-top: 3px solid var(--sf-accent); scroll-margin-top: 1rem; }
+.sf-decide-approve { border-top-color: var(--sf-fp); }
+.sf-decide-reject { border-top-color: var(--sf-real); }
+.sf-decide-banner { margin: 0 0 0.9rem; padding: 0.6rem 0.8rem; border-radius: 6px; background: var(--sf-accent-soft); }
+.sf-decide-approve .sf-decide-banner { background: var(--sf-fp-bg); }
+.sf-decide-reject .sf-decide-banner { background: var(--sf-real-bg); }
 .stamp { font-size: 0.75rem; font-weight: 700; padding: 0.18rem 0.6rem; }
 .v-real { color: var(--sf-real); background: var(--sf-real-bg); }
 .v-fp { color: var(--sf-fp); background: var(--sf-fp-bg); }

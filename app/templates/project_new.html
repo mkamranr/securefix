@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Request a project · SecureFix{% endblock %}
+{% block content %}
+{{ ui.page_header('Request a project', 'Ask for a new GitLab project. A project admin approves it and the project is created with a protected main branch; you then push your code to a feature branch and open a merge request.', 'Projects') }}
+{{ ui.flash('', error) }}
+
+{% if not has_token %}
+<div class="card"><div class="card-body empty">The groups are read with your own GitLab token. <a href="/settings">Add your GitLab token in Settings</a> first.</div></div>
+{% elif not team_size %}
+<div class="card"><div class="card-body empty">No project admins are set, so requests can't be approved yet. Ask an administrator to choose them on the Admin › Project admins page.</div></div>
+{% else %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <form method="post" action="/projects/new" class="card" id="request-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="group_id" id="req-group-id" value="{{ form.group_id or '' }}">
+      <div class="card-header"><h2 class="card-title">New project</h2></div>
+      <div class="card-body">
+        <label class="form-label required" for="req-group-input">Group or sub-group</label>
+        <div class="input-row project-pick" id="req-group-pick">
+          <div class="input-icon flex-fill">
+            <span class="input-icon-addon">{{ icon('search') }}</span>
+            <input class="form-control" id="req-group-input" type="search" placeholder="Choose or search your groups…" autocomplete="off"
+                   role="combobox" aria-expanded="false" aria-controls="req-groups" aria-autocomplete="list" value="{{ form.group_path or '' }}">
+          </div>
+          <ul id="req-groups" class="combo-list" role="listbox" aria-label="Groups and sub-groups" hidden></ul>
+        </div>
+        <p id="req-group-msg" class="form-hint" role="status" aria-live="polite">Groups and sub-groups where you're Developer or higher.</p>
+
+        <label class="form-label required mt-3" for="req-name">Project name</label>
+        <input class="form-control" id="req-name" name="name" value="{{ form.name or '' }}" maxlength="255" required placeholder="e.g. Billing API">
+        <div class="form-hint">Address: <code id="req-path">{{ (form.group_path ~ '/') if form.group_path }}…</code></div>
+
+        <label class="form-label required mt-3" for="req-desc">Description</label>
+        <textarea class="form-control" id="req-desc" name="description" rows="4" maxlength="2000" required placeholder="What the project is for, the team that owns it, …">{{ form.description or '' }}</textarea>
+        <div class="form-hint">The project admins see this when they decide, and it becomes the project's description in GitLab.</div>
+      </div>
+      <div class="card-footer"><button class="btn btn-primary">Send request</button></div>
+    </form>
+  </div>
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">What happens next</h2></div>
+      <div class="card-body">
+        <ol class="mb-0">
+          <li>The project admins are emailed about your request.</li>
+          <li>When one approves it, the project is created in GitLab with a README on <code>main</code>. GitLab protects <code>main</code>.</li>
+          <li>You get an email with the steps to push your code to a <code>feature</code> branch. The same steps are on the request page.</li>
+          <li>Open a merge request from <code>feature</code> into <code>main</code>.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/projects.js"></script>{% endblock %}

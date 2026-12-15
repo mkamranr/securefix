@@ -92,6 +92,43 @@ every member becomes an assignee of the finding's issue and gets a GitLab To-Do.
 GitLab Premium or Ultimate. People also need access to the project to be assigned; GitLab leaves out anyone without it,
 and the person posting is told who was left out.
 
+## Project admins
+
+Developers can't create a usable project themselves: GitLab protects `main`, so a project a Developer creates never
+gets a `main` branch. Instead they request one under **Projects › Request a project**, and a *project admin* approves
+it.
+
+Under **Administration › Project admins**, an administrator picks these people from a GitLab group, the same way as the
+security team. When a request is made, every project admin is emailed the details (who asked, with their email; the
+group; the project name and address; the description), with **Approve** and **Reject** buttons. *Reply-To* is the
+requester, so a reply goes to them. The buttons open the request in SecureFix with the decision ready to confirm; a link
+alone never decides, because mail security scanners open every link in an email. Someone who isn't signed in is sent
+to sign in and then back to the request. Only project admins can approve or reject; being an app administrator isn't
+enough. The app recognizes a project admin by their GitLab account, so they sign in with GitLab or save their GitLab
+token in **Settings**.
+
+Approving creates the project **with the approver's own GitLab token**: a private project, initialized with a README
+on `main`. GitLab's default branch protection then applies to `main` as usual. So the approver needs the Maintainer or
+Owner role in the requested group. Before creating it, the app checks with that token that the group has no project with
+the same name or address (ignoring case) and no sub-group with the same address. If it does, nothing is created and the
+request keeps waiting to be rejected with remarks. If GitLab refuses, the request shows *Creating failed* with GitLab's
+message, the project admins are emailed, and anyone on the team can approve it again. The requester is emailed when the
+project is created (a confirmation with the steps to push their code to a `feature` branch, also shown on the request
+page), or when the request is rejected (with the remarks).
+
+Each project admin's email comes from their SecureFix profile (Windows or GitLab sign-in), else from their GitLab
+profile: their public email, or their primary email when the administrator saving the list is a GitLab administrator.
+People with no email found are flagged on the page. They can still approve, but aren't emailed.
+
+## Email
+
+Notifications go through your SMTP relay, set under **Administration › Email** (the `VT_SMTP_*` variables in `.env`
+are the defaults): server, port, connection (StartTLS, SSL/TLS or none), optional username and password, From address,
+and the SecureFix address used for links in emails (empty: `VT_PUBLIC_URL`, else the address the request came in on).
+TLS certificates are checked with `VT_CA_BUNDLE`. **Send test email** checks the saved settings. Emails are sent in the
+background; a failure is logged in the web container's log and never blocks a request. With no server set, email is
+off and the pages say who wasn't emailed.
+
 ## Windows sign-in
 
 Administrators set it up under **Administration › Windows sign-in**:

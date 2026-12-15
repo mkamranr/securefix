@@ -130,3 +130,37 @@ marked as posted, so nothing is posted twice.
   and its validation, fix MR, dismissal, *copied from*, scanner, status, reasoning and errors.
 
 Columns are filterable and colour-coded. A running analysis downloads its current state.
+
+## 8. Request a new GitLab project
+`main` is protected in GitLab, so a project created by a Developer ends up without it. Ask for the project here instead:
+
+1. Open **Projects › Request a project** and choose the group or sub-group from the dropdown. It lists the groups
+   where you're Developer or higher, as soon as you click it; type to search for more. Enter the project name and a
+   **description** (required: the project admins decide on it, and it becomes the project's description in GitLab).
+   The page shows the project's address, e.g. `dev/apps/billing-api`.
+2. **Send request**. The address is checked first: if GitLab already has a project with that name or address in the
+   group (in any case), or a sub-group with that address, pick another name. The project admins are emailed who asked,
+   the group, the name, the address and the description. The request is listed under **Projects › Project requests**,
+   where you can also cancel it while it waits.
+3. When a project admin approves, the project is created with a README on `main`, which GitLab protects. You're emailed
+   a confirmation with the steps to push your code, and the request page shows them too:
+   - **Code that isn't a git repository yet**: clone the project, `git checkout -b feature`, copy your files in, then
+     `git add -A`, `git commit` and `git push -u origin feature`.
+   - **An existing git repository**: add the project as `origin`, `git fetch origin`, `git checkout -b feature`,
+     `git merge origin/main --allow-unrelated-histories`, and `git push -u origin feature`.
+4. Open a merge request from `feature` into `main`; the email and the page link to it.
+
+If the request is rejected, you're emailed the project admin's remarks, with a link to send a new request.
+
+**Project admins** see a count of waiting requests next to **Project requests**. The email about a new request has
+**Approve** and **Reject** buttons. They open the request in SecureFix (after signing in, if needed) with that decision
+ready: nothing is decided until you confirm on the page, so a mail scanner opening the link can't approve anything.
+
+- **Approve and create the project** creates it with your own GitLab token, so you need Maintainer or Owner in that
+  group. Just before creating it, the app checks again that no project with that name or address (in any case), and no
+  sub-group with that address, exists in the group. If one does, nothing is created and the request keeps waiting; the
+  page warns about it and Approve is disabled. Reject it with remarks instead.
+- **Reject the request** needs remarks, which are emailed to the requester.
+
+If GitLab refuses to create the project, the request shows *Creating failed* with GitLab's message, the project admins
+are emailed, and it can be approved again.

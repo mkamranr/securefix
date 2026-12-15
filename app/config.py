@@ -53,6 +53,14 @@ class Settings:
     # Optional local CWE catalogue (MITRE cwec_*.xml) copied into the air gap.
     cwe_xml_path: str = os.getenv("VT_CWE_XML", "")
 
+    # Email (project request notifications). Defaults for the Admin › Email page, which overrides them.
+    smtp_host: str = os.getenv("VT_SMTP_HOST", "")
+    smtp_port: int = int(os.getenv("VT_SMTP_PORT", "587"))
+    smtp_security: str = os.getenv("VT_SMTP_SECURITY", "starttls")  # starttls | ssl | none
+    smtp_user: str = os.getenv("VT_SMTP_USER", "")
+    smtp_password: str = os.getenv("VT_SMTP_PASSWORD", "")
+    smtp_from: str = os.getenv("VT_SMTP_FROM", "")
+
     # Web.
     session_cookie_secure: bool = _bool("VT_COOKIE_SECURE", True)
 

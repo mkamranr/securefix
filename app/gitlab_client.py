@@ -17,6 +17,7 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 
+GROUPS_PER_PAGE = 100  # the Request a project list; more are found by typing
 SAST_JOB_HINTS = ("sast",)  # job names like gitlab-advanced-sast, semgrep-sast
 
 
@@ -129,6 +130,53 @@ class GitLabClient:
             if len(batch) < 100:
                 return out
             page += 1
+
+    def user(self, user_id: int) -> dict:
+        return self.get(f"/users/{user_id}")
+
+    # ---------- project requests ----------
+    def groups_for_projects(self, search: str = "") -> list[dict]:
+        """Groups and sub-groups where the token's user is at least Developer: where they can ask for a project."""
+        return self.get("/groups", search=search, min_access_level=30, order_by="name", per_page=GROUPS_PER_PAGE,
+                        all_available="false")
+
+    def group(self, group_id: int) -> dict:
+        return self.get(f"/groups/{group_id}", with_projects="false")
+
+    def project_by_path(self, full_path: str) -> dict | None:
+        """The project at `group/sub-group/name`, or None if there is none (or the token can't see it)."""
+        try:
+            return self.get(f"/projects/{quote(full_path, safe='')}")
+        except GitLabError as exc:
+            if exc.status == 404:
+                return None
+            raise
+
+    def path_taken(self, group_id: int, group_path: str, name: str, path: str) -> str | None:
+        """Why a project `name` at `group_path/path` can't be created, or None. GitLab needs both the name and the
+        path to be unique in the group (ignoring case), and projects and sub-groups share one set of paths."""
+        full = f"{group_path}/{path}"
+        if self.project_by_path(full):  # also finds a project renamed away from this path (GitLab redirects it)
+            return f"A project already exists at {full}."
+        for term in dict.fromkeys([path, name]):
+            for p in self.get(f"/groups/{group_id}/projects", search=term, include_subgroups="false", simple="true",
+                              per_page=100):
+                if (p.get("path") or "").lower() == path.lower():
+                    return f"A project already exists at {full}."
+                if (p.get("name") or "").lower() == name.lower():
+                    return (f"A project named \"{p['name']}\" already exists in {group_path} "
+                            f"(at {p.get('path_with_namespace') or group_path + '/' + str(p.get('path'))}).")
+        for g in self.get(f"/groups/{group_id}/subgroups", search=path, per_page=100):
+            if (g.get("path") or "").lower() == path.lower():
+                return f"A sub-group already uses the address {full}."
+        return None
+
+    def create_project(self, namespace_id: int, name: str, path: str, description: str = "") -> dict:
+        """A private project whose repository starts with a README on `main`, so the default branch exists (and
+        GitLab's default branch protection applies to it) before anyone pushes."""
+        return self.post("/projects", {"namespace_id": namespace_id, "name": name, "path": path,
+                                       "description": description, "visibility": "private",
+                                       "initialize_with_readme": True, "default_branch": "main"})
 
     # ---------- picker ----------
     def projects(self, search: str = "", page: int = 1) -> list[dict]:

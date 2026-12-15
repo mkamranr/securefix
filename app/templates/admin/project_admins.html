@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Project admins · Admin · SecureFix{% endblock %}
+{% block content %}
+{{ ui.page_header('Project admins', 'People who approve requests for new GitLab projects. Each is emailed when someone requests a project; when one approves, the project is created in GitLab with their own GitLab token.', 'Administration') }}
+{{ ui.flash(saved, error) }}
+{% if not mail_ready %}<div class="alert alert-warning">Email isn't set up, so project admins and requesters won't be emailed. <a href="/admin/email">Set up email</a>.</div>{% endif %}
+
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="card h-100">
+      <div class="card-header">
+        <h2 class="card-title">Current project admins</h2>
+        <div class="card-actions"><span class="badge">{{ team.members | length }}</span></div>
+      </div>
+      {% if team.members %}
+      <div class="card-body">
+        <p class="text-secondary small">Picked from the GitLab group <strong>{{ team.group }}</strong>.</p>
+        <ul class="list-unstyled mb-0">
+          {% for m in team.members %}<li class="mb-2"><strong>{{ m.name }}</strong> <span class="text-secondary">@{{ m.username }}</span><br>
+            {% if m.email %}<span class="small">{{ m.email }}</span>{% else %}<span class="badge badge-warn">No email found: won't be emailed</span>{% endif %}</li>{% endfor %}
+        </ul>
+      </div>
+      {% else %}
+      <div class="card-body"><p class="text-secondary mb-0">No project admins are set, so no one can approve project requests and new requests can't be made.</p></div>
+      {% endif %}
+      <div class="card-footer text-secondary small">Emails come from the person's SecureFix profile (Windows or GitLab sign-in), else from their GitLab profile. To approve here, a project admin signs in to SecureFix with GitLab or saves their GitLab token in Settings, and needs the Maintainer or Owner role in the groups where projects are created.</div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <form method="post" action="/admin/project-admins" class="card h-100" id="team-form"
+          data-group-id="{{ team.group_id or '' }}" data-group-path="{{ team.group }}"
+          data-members="{{ team.members | map(attribute='id') | join(',') }}"
+          data-clear-confirm="No one is ticked. Save anyway and clear the project admins?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="group_id" id="team-group-id" value="{{ team.group_id or '' }}">
+      <input type="hidden" name="group_path" id="team-group-path" value="{{ team.group }}">
+      <div class="card-header"><h2 class="card-title">Choose the project admins</h2></div>
+      <div class="card-body">
+        {% if not has_token %}
+        <p class="alert alert-warning mb-0">The GitLab groups are read with your own GitLab token. <a href="/settings">Add your GitLab token in Settings</a> first.</p>
+        {% else %}
+        <label class="form-label" for="team-search">GitLab group</label>
+        <div class="input-group mb-2">
+          <input class="form-control" id="team-search" placeholder="Search groups, e.g. gitlab-admins" value="{{ team.group }}" autocomplete="off">
+          <button class="btn" type="button" id="team-search-btn">{{ icon('search', 'i me-1') }}Search</button>
+        </div>
+        <div id="team-groups" class="list-group mb-3" hidden></div>
+        <p id="team-msg" class="text-secondary small" role="status" aria-live="polite"></p>
+        <fieldset id="team-members" hidden>
+          <legend class="form-label">Members of <strong id="team-group-name"></strong></legend>
+          <p class="form-hint">Tick the people who approve project requests.</p>
+          <div id="team-member-list"></div>
+        </fieldset>
+        {% endif %}
+      </div>
+      {% if has_token %}<div class="card-footer"><button class="btn btn-primary">Save project admins</button></div>{% endif %}
+    </form>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/admin.js"></script>{% endblock %}

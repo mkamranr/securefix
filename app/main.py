@@ -19,10 +19,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import gitlab_oauth, ldap_auth, prompts, report, security_team, worker
+from . import gitlab_oauth, ldap_auth, mailer, project_admins, prompts, report, security_team, worker
+from . import project_requests as preq
 from .analyzer import DEFAULT_SEVERITIES, SEVERITIES
 from .config import settings
-from .db import AnalysisJob, Finding, ProjectConfig, User, get_db, init_db, utcnow
+from .db import AnalysisJob, Finding, ProjectConfig, ProjectRequest, SessionLocal, User, get_db, init_db, utcnow
 from .gitlab_client import GitLabClient, GitLabError
 from .llm_client import (CONTEXT_BUDGET_RANGE, MAX_TOKENS_RANGE, LLMClient, llm_config, llm_overrides,
                          reset_llm_config, save_llm_config)
@@ -61,10 +62,45 @@ class NeedsLogin(Exception):
     pass
 
 
+NEXT_COOKIE = "vt_next"
+_NEXT_RE = re.compile(r"/(?![/\\])[!-~]*")  # a path in this app: not //host or /\host, printable ASCII
+
+
+def _next_target(request: Request) -> str | None:
+    """Where to go after signing in: the page that asked for it, if it is a path in this app."""
+    target = request.cookies.get(NEXT_COOKIE) or ""
+    return target if _NEXT_RE.fullmatch(target) and "\\" not in target else None
+
+
+def _after_login(request: Request, default: str) -> RedirectResponse:
+    r = RedirectResponse(_next_target(request) or default, status_code=303)
+    r.delete_cookie(NEXT_COOKIE, path="/")
+    return r
+
+
 @app.exception_handler(NeedsLogin)
 async def _needs_login(request: Request, _exc):
     if request.url.path.startswith("/api/"):
         return JSONResponse({"detail": "Sign in again; your session has ended."}, status_code=401)
+    if request.method != "GET":
+        return RedirectResponse("/login", status_code=303)
+    # Remember the page (e.g. a link in an email), then hop through /resume: the session cookie is SameSite=Strict,
+    # so it isn't sent when the link was opened from another site (webmail), but it is on this same-site hop.
+    target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    r = HTMLResponse('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/resume">'
+                     '<title>SecureFix</title><p>Opening SecureFix… <a href="/resume">Continue</a></p>')
+    if _NEXT_RE.fullmatch(target):
+        r.set_cookie(NEXT_COOKIE, target, max_age=900, httponly=True, samesite="lax",
+                     secure=settings.session_cookie_secure, path="/")
+    return r
+
+
+@app.get("/resume")
+def resume(request: Request, db: Session = Depends(get_db)):
+    """Back to the remembered page when signed in, else to the sign-in page (which returns there afterwards)."""
+    uid = request.session.get("uid")
+    if uid and db.get(User, uid):
+        return _after_login(request, "/")
     return RedirectResponse("/login", status_code=303)
 
 
@@ -120,9 +156,20 @@ def back_to_admin(section: str, saved: str = "", error: str = "") -> RedirectRes
     return RedirectResponse(f"/admin/{section}" + (f"?{q}" if q else ""), status_code=303)
 
 
+def _sidebar(user: User | None) -> dict:
+    """What the sidebar needs on every page: whether the user approves project requests, and how many wait."""
+    if not user:
+        return {}
+    with SessionLocal() as db:
+        approver = project_admins.is_project_admin(db, user)
+        waiting = db.scalar(select(func.count(ProjectRequest.id))
+                            .where(ProjectRequest.status.in_(["pending", "failed"]))) if approver else 0
+    return {"is_project_admin": approver, "requests_waiting": waiting or 0}
+
+
 def render(request: Request, name: str, user: User | None, **ctx):
     return templates.TemplateResponse(request, name, {"user": user, "csrf": csrf_token(request),
-                                                      "gitlab_url": settings.gitlab_url, **ctx})
+                                                      "gitlab_url": settings.gitlab_url, "sidebar": _sidebar(user), **ctx})
 
 
 # ------------------------------------------------------------------ sign in / register
@@ -177,7 +224,7 @@ def login(request: Request, username: str = Form(...), password: str = Form(...)
     db.commit()
     request.session.clear()
     request.session["uid"] = user.id
-    return RedirectResponse("/" if user.gitlab_token_enc else "/settings", status_code=303)
+    return _after_login(request, "/" if user.gitlab_token_enc else "/settings")
 
 
 def _signed_in_page(target: str) -> HTMLResponse:
@@ -248,8 +295,9 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", error: st
     _forget_access(user.id)
     request.session.clear()
     request.session["uid"] = user.id
-    r = _signed_in_page("/")
+    r = _signed_in_page(escape(_next_target(request) or "/"))
     r.delete_cookie("vt_oauth", path="/login/gitlab")
+    r.delete_cookie(NEXT_COOKIE, path="/")
     return r
 
 
@@ -357,7 +405,7 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
 
 
 # ------------------------------------------------------------------ admin
-ADMIN_SECTIONS = ("model", "gitlab", "security-team", "windows", "users")
+ADMIN_SECTIONS = ("model", "gitlab", "security-team", "project-admins", "email", "windows", "users")
 
 
 @app.get("/admin")
@@ -383,6 +431,14 @@ def admin_page(section: str, request: Request, user: User = Depends(admin_user),
     elif section == "security-team":
         ctx["team"] = security_team.team(db)
         ctx["has_token"] = bool(user.gitlab_token_enc)
+    elif section == "project-admins":
+        ctx["team"] = project_admins.team(db)
+        ctx["has_token"] = bool(user.gitlab_token_enc)
+        ctx["mail_ready"] = mailer.is_configured(mailer.smtp_config(db))
+    elif section == "email":
+        cfg = mailer.smtp_config(db)  # the password never goes to the page, only whether one is saved
+        ctx["smtp"] = {**cfg, "password": None, "has_password": bool(cfg["password"]),
+                       "ready": mailer.is_configured(cfg)}
     else:  # the users page notes when the Windows admin group sets roles
         ldap = ldap_auth.ldap_config(db)
         ctx["ldap"] = {**ldap, "has_bind_password": bool(ldap["bind_password"]), "bind_password": None}
@@ -533,6 +589,87 @@ async def save_security_team(request: Request, user: User = Depends(admin_user),
     return back_to_admin("security-team", saved=f"Security team saved: {n} {'person' if n == 1 else 'people'}.")
 
 
+@app.post("/admin/project-admins")
+async def save_project_admins(request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Saves the ticked members of a GitLab group as project admins, with the email each is notified at. As for the
+    security team, the members are read from GitLab again so only real members are kept."""
+    form = await request.form()
+    check_csrf(request, str(form.get("csrf", "")))
+    group_id, group_path = str(form.get("group_id", "")).strip(), str(form.get("group_path", "")).strip()
+    picked = {int(v) for v in form.getlist("member") if str(v).isdigit()}
+    if not picked:
+        project_admins.save_team(db, "", None, [])
+        log.info("%s cleared the project admins", user.username)
+        return back_to_admin("project-admins", saved="Project admins cleared. No one can approve project requests "
+                                                     "and new requests can't be made until you pick some.")
+    if not group_id.isdigit():
+        return back_to_admin("project-admins", error="Pick a GitLab group first.")
+    try:
+        with gitlab_for(user) as gl:
+            members = [m for m in gl.group_members(int(group_id)) if m["id"] in picked]
+            members = project_admins.resolve_emails(db, gl, [
+                {"id": m["id"], "username": m["username"], "name": m.get("name") or m["username"]} for m in members])
+    except GitLabError as exc:
+        return back_to_admin("project-admins", error=f"Couldn't read the group's members from GitLab: {exc}")
+    except HTTPException as exc:  # no GitLab token saved
+        return back_to_admin("project-admins", error=exc.detail)
+    if not members:
+        return back_to_admin("project-admins", error="None of the ticked people are members of that group.")
+    project_admins.save_team(db, group_path, int(group_id), members)
+    log.info("%s set the project admins to %s from %s", user.username,
+             ", ".join(m["username"] for m in members), group_path)
+    n = len(members)
+    saved = f"Project admins saved: {n} {'person' if n == 1 else 'people'}."
+    missing = [m["username"] for m in members if not m["email"]]
+    if missing:
+        saved += (" No email address was found for " + ", ".join(f"@{u}" for u in missing)
+                  + "; they can still approve here but won't be emailed.")
+    return back_to_admin("project-admins", saved=saved)
+
+
+EMAIL_RE = r"[^@\s<>\"]+@[^@\s<>\"]+\.[^@\s<>\"]+"
+
+
+@app.post("/admin/email")
+def save_email(request: Request, host: str = Form(""), port: str = Form("587"), security: str = Form("starttls"),
+               username: str = Form(""), password: str = Form(""), clear_password: str = Form(""),
+               from_addr: str = Form(""), app_url: str = Form(""), csrf: str = Form(""),
+               user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    check_csrf(request, csrf)
+    values = {"host": host.strip(), "port": port.strip(), "security": security, "username": username.strip(),
+              "from_addr": from_addr.strip(), "app_url": app_url.strip().rstrip("/")}
+    if values["host"] and not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", values["host"]):
+        return back_to_admin("email", error="Enter the mail server's host name or IP address, e.g. smtp.corp.example.com.")
+    if not values["port"].isdigit() or not 1 <= int(values["port"]) <= 65535:
+        return back_to_admin("email", error="Use a port between 1 and 65535 (usually 587 for StartTLS, 465 for SSL, 25 for none).")
+    if security not in mailer.SECURITY:
+        return back_to_admin("email", error="Pick how the connection is secured.")
+    if values["from_addr"] and not re.fullmatch(EMAIL_RE, values["from_addr"]):
+        return back_to_admin("email", error="The From address must be an email address, e.g. securefix@corp.example.com.")
+    if values["host"] and not values["from_addr"]:
+        return back_to_admin("email", error="Enter the From address emails are sent from.")
+    if values["app_url"] and not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", values["app_url"]):
+        return back_to_admin("email", error="The app address must look like https://securefix.internal.")
+    mailer.save_smtp_config(db, values, "" if clear_password else (password or None))
+    log.info("%s changed the email settings (%s:%s, %s)", user.username, values["host"], values["port"], security)
+    return back_to_admin("email", saved="Email settings saved." + ("" if values["host"] else " Email is off: no server is set."))
+
+
+@app.post("/admin/email/test")
+def test_email(request: Request, to: str = Form(""), csrf: str = Form(""), user: User = Depends(admin_user),
+               db: Session = Depends(get_db)):
+    """Sends a test email with the saved settings, so save first."""
+    check_csrf(request, csrf)
+    to = to.strip() or (user.email or "")
+    if not re.fullmatch(EMAIL_RE, to):
+        return back_to_admin("email", error="Enter the address to send the test email to.")
+    try:
+        mailer.send_now(db, [to], *preq.email_test(user.display_name or user.username))
+    except mailer.MailError as exc:
+        return back_to_admin("email", error=f"Test failed. {exc}")
+    return back_to_admin("email", saved=f"Test email sent to {to}. Check that it arrived.")
+
+
 @app.post("/admin/ldap/test")
 def test_ldap(request: Request, lookup: str = Form(""), csrf: str = Form(""), user: User = Depends(admin_user),
               db: Session = Depends(get_db)):
@@ -605,6 +742,245 @@ def save_project_config(request: Request, project_id: int = Form(...), build_cmd
     db.commit()
     # No page sets these any more (the section was removed); commands saved earlier still validate fixes.
     return back_to_admin("model", saved=f"Saved the validation commands for project {project_id}.")
+
+
+# ------------------------------------------------------------------ project requests
+def _app_link(db: Session, request: Request, path: str) -> str:
+    """An absolute link to this app for emails: the address set on the Admin › Email page, else VT_PUBLIC_URL,
+    else the GitLab sign-in app address, else the address of the current request."""
+    base = (mailer.smtp_config(db)["app_url"] or settings.public_url or gitlab_oauth.oauth_config(db).get("app_url")
+            or str(request.base_url))
+    return base.rstrip("/") + path
+
+
+def _request_links(db: Session, request: Request, rid: int) -> dict:
+    return preq.request_links(_app_link(db, request, ""), rid)
+
+
+def _duplicate(gl: GitLabClient, db: Session, group_id: int, group_path: str, name: str, path: str,
+               exclude_id: int | None = None, waiting_too: bool = False) -> str | None:
+    """Why the project can't be created because the name or address is taken: in GitLab (project or sub-group, any
+    case), or by another request here that created it (or, when requesting, still waits for a decision)."""
+    states = ["created", *(["pending", "creating", "failed"] if waiting_too else [])]
+    q = select(ProjectRequest).where(ProjectRequest.group_id == group_id, ProjectRequest.path == path,
+                                     ProjectRequest.status.in_(states))
+    if exclude_id:
+        q = q.where(ProjectRequest.id != exclude_id)
+    if other := db.scalars(q).first():
+        verb = "created" if other.status == "created" else "requested"
+        return f"{group_path}/{path} was already {verb} (request #{other.id}, by {other.requester.username})."
+    return gl.path_taken(group_id, group_path, name, path)
+
+
+def _back_to_request(rid: int, saved: str = "", error: str = "") -> RedirectResponse:
+    q = urlencode({k: v for k, v in (("saved", saved), ("error", error)) if v})
+    return RedirectResponse(f"/projects/requests/{rid}" + (f"?{q}" if q else ""), status_code=303)
+
+
+def _request_for(rid: int, user: User, db: Session) -> ProjectRequest:
+    """The request, if the user may see it: their own, or any for project admins and administrators."""
+    req = db.get(ProjectRequest, rid)
+    if not req or not (req.requester_id == user.id or user.is_admin or project_admins.is_project_admin(db, user)):
+        raise HTTPException(404, "That project request doesn't exist.")
+    return req
+
+
+def _new_request_page(request: Request, user: User, db: Session, error: str = "", form: dict | None = None):
+    return render(request, "project_new.html", user, error=error, form=form or {},
+                  has_token=bool(user.gitlab_token_enc), team_size=len(project_admins.team(db)["members"]))
+
+
+@app.get("/projects/new", response_class=HTMLResponse)
+def project_new_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _new_request_page(request, user, db)
+
+
+@app.get("/api/project-requests/groups")
+def api_request_groups(search: str = "", user: User = Depends(current_user)):
+    """Groups and sub-groups where the user is at least Developer, as their own GitLab token sees them."""
+    with gitlab_for(user) as gl:
+        return [{"id": g["id"], "path": g["full_path"], "name": g.get("full_name") or g["full_path"]}
+                for g in gl.groups_for_projects(search.strip())]
+
+
+@app.post("/projects/new")
+def create_project_request(request: Request, group_id: str = Form(""), name: str = Form(""),
+                           description: str = Form(""), csrf: str = Form(""), user: User = Depends(current_user),
+                           db: Session = Depends(get_db)):
+    check_csrf(request, csrf)
+    name, description = " ".join(name.split()), description.strip()[:2000]
+    form = {"group_id": group_id, "name": name, "description": description}
+
+    def fail(message: str):
+        return _new_request_page(request, user, db, message, form)
+
+    if not user.gitlab_token_enc:
+        return fail("Add your GitLab token in Settings first.")
+    if not project_admins.team(db)["members"]:
+        return fail("No project admins are set, so no one could approve the request. Ask an administrator.")
+    if not group_id.strip().isdigit():
+        return fail("Pick the group or sub-group the project goes in.")
+    if error := preq.check_name(name):
+        return fail(error)
+    if not description:
+        return fail("Describe what the project is for; the project admins see it.")
+    path = preq.slugify(name)
+    try:
+        with gitlab_for(user) as gl:
+            group = gl.group(int(group_id))  # the path comes from GitLab, not the form
+            form["group_path"] = group["full_path"]
+            taken = _duplicate(gl, db, group["id"], group["full_path"], name, path, waiting_too=True)
+    except GitLabError as exc:
+        return fail(f"Couldn't check the group in GitLab: {exc}")
+    full_path = f"{group['full_path']}/{path}"
+    if taken:
+        return fail(f"{taken} Pick another name.")
+    req = ProjectRequest(requester_id=user.id, group_id=group["id"], group_path=group["full_path"], name=name,
+                         path=path, description=description)
+    db.add(req)
+    db.commit()
+    sent = mailer.send(db, project_admins.emails(db), *preq.email_new_request(req, _request_links(db, request, req.id)),
+                       reply_to=user.email or "")
+    log.info("%s requested project %s (request %s)", user.username, full_path, req.id)
+    return _back_to_request(req.id, saved="Request sent. " + (
+        "The project admins were emailed; you'll get an email when it's decided." if sent else
+        "Email isn't set up, so tell a project admin about it. The steps to push your code appear here once the "
+        "project is created."))
+
+
+@app.get("/projects/requests", response_class=HTMLResponse)
+def project_requests_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db),
+                          scope: str = ""):
+    """mine: the user's requests. waiting: requests to decide (project admins). all: every request."""
+    approver = project_admins.is_project_admin(db, user)
+    if scope not in ("mine", "waiting", "all") or (scope != "mine" and not (approver or user.is_admin)):
+        scope = "mine"
+    q = select(ProjectRequest).order_by(ProjectRequest.id.desc()).limit(200)
+    if scope == "mine":
+        q = q.where(ProjectRequest.requester_id == user.id)
+    elif scope == "waiting":
+        q = q.where(ProjectRequest.status.in_(["pending", "creating", "failed"]))
+    return render(request, "project_requests.html", user, requests=db.scalars(q).all(), scope=scope,
+                  approver=approver, statuses=preq.STATUSES)
+
+
+@app.get("/projects/requests/{rid}", response_class=HTMLResponse)
+def project_request_page(rid: int, request: Request, user: User = Depends(current_user),
+                         db: Session = Depends(get_db), saved: str = "", error: str = "", decide: str = ""):
+    """decide=approve|reject: opened from the Approve or Reject link in an email. The page shows the decision ready
+    to confirm; a link alone never decides (mail scanners open every link in an email)."""
+    req = _request_for(rid, user, db)
+    approver = project_admins.is_project_admin(db, user)
+    created = req.status == "created"
+    can_decide = approver and req.status in ("pending", "failed")
+    decide = decide if decide in ("approve", "reject") and approver else ""
+    if decide and not can_decide and not (saved or error):
+        by = f" by {req.decider.display_name or req.decider.username}" if req.decider else ""
+        error = f"This request is already {preq.STATUSES[req.status].lower()}{by}, so there is nothing to decide."
+    duplicate = None
+    if can_decide and user.gitlab_token_enc:
+        try:  # checked again when approving; this only warns early
+            with gitlab_for(user) as gl:
+                duplicate = _duplicate(gl, db, req.group_id, req.group_path, req.name, req.path, exclude_id=req.id)
+        except (GitLabError, HTTPException) as exc:
+            log.info("Couldn't check %s for duplicates: %s", req.full_path, getattr(exc, "detail", exc))
+    return render(request, "project_request.html", user, req=req, statuses=preq.STATUSES, saved=saved, error=error,
+                  can_decide=can_decide, decide=decide if can_decide else "", duplicate=duplicate,
+                  can_cancel=req.requester_id == user.id and req.status == "pending",
+                  steps=preq.push_steps(req) if created else [],
+                  mr_url=preq.merge_request_url(req) if created else "",
+                  protected_note=preq.PROTECTED_NOTE, feature=preq.FEATURE_BRANCH)
+
+
+def _approver(user: User, db: Session):
+    if not project_admins.is_project_admin(db, user):
+        raise HTTPException(403, "Only project admins can approve or reject project requests.")
+
+
+@app.post("/projects/requests/{rid}/approve")
+def approve_project_request(rid: int, request: Request, csrf: str = Form(""), user: User = Depends(current_user),
+                            db: Session = Depends(get_db)):
+    """Creates the project with the approver's GitLab token, so GitLab checks they may create projects in the group.
+    The row lock and the `creating` state stop two approvers from both creating it."""
+    check_csrf(request, csrf)
+    _approver(user, db)
+    _request_for(rid, user, db)
+    req = db.get(ProjectRequest, rid, with_for_update=True, populate_existing=True)
+    if req.status not in ("pending", "failed"):
+        return _back_to_request(rid, error=f"This request is already {preq.STATUSES[req.status].lower()}.")
+    if not user.gitlab_token_enc:
+        return _back_to_request(rid, error="Add your GitLab token in Settings first; the project is created with it.")
+    try:  # before anything changes: a taken name or address leaves the request as it is, to be rejected
+        with gitlab_for(user) as gl:
+            taken = _duplicate(gl, db, req.group_id, req.group_path, req.name, req.path, exclude_id=req.id)
+    except (GitLabError, HTTPException) as exc:
+        db.rollback()
+        return _back_to_request(rid, error="Couldn't check GitLab for an existing project: "
+                                           f"{getattr(exc, 'detail', None) or exc}")
+    if taken:
+        db.rollback()
+        log.info("%s tried to approve request %s, but: %s", user.username, rid, taken)
+        return _back_to_request(rid, error=f"Not created: {taken} Reject the request with remarks so the requester "
+                                           "can ask again with another name.")
+    req.status, req.decided_by, req.decided_at, req.reason = "creating", user.id, utcnow(), ""
+    db.commit()
+    try:
+        with gitlab_for(user) as gl:
+            project = gl.create_project(req.group_id, req.name, req.path, req.description)
+    except (GitLabError, HTTPException) as exc:
+        reason = str(getattr(exc, "detail", None) or exc)
+        if getattr(exc, "status", None) == 403:
+            reason += f" Creating a project in {req.group_path} needs the Maintainer or Owner role there."
+        req.status, req.reason = "failed", reason
+        db.commit()
+        log.warning("%s couldn't create project %s (request %s): %s", user.username, req.full_path, rid, reason)
+        mailer.send(db, project_admins.emails(db), *preq.email_failed(req, _request_links(db, request, rid)))
+        return _back_to_request(rid, error=f"GitLab didn't create the project: {reason}")
+    req.status, req.gitlab_project_id = "created", project["id"]
+    req.web_url = project.get("web_url") or ""
+    req.http_url = project.get("http_url_to_repo") or ""
+    req.ssh_url = project.get("ssh_url_to_repo") or ""
+    db.commit()
+    log.info("%s approved request %s and created project %s (id %s)", user.username, rid, req.full_path, project["id"])
+    sent = mailer.send(db, [req.requester.email or ""], *preq.email_created(req, _request_links(db, request, rid)))
+    who = req.requester.username
+    return _back_to_request(rid, saved=f"Project {req.full_path} created. " + (
+        f"{who} was emailed the steps to push their code." if sent else
+        f"{who} couldn't be emailed (email isn't set up or they have no address); send them this page."))
+
+
+@app.post("/projects/requests/{rid}/reject")
+def reject_project_request(rid: int, request: Request, reason: str = Form(""), csrf: str = Form(""),
+                           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    check_csrf(request, csrf)
+    _approver(user, db)
+    _request_for(rid, user, db)
+    req = db.get(ProjectRequest, rid, with_for_update=True, populate_existing=True)
+    reason = reason.strip()[:2000]
+    if not reason:
+        return _back_to_request(rid, error="Add remarks saying why the request is rejected; they are sent to the "
+                                           "requester.")
+    if req.status not in ("pending", "failed"):
+        return _back_to_request(rid, error=f"This request is already {preq.STATUSES[req.status].lower()}.")
+    req.status, req.decided_by, req.decided_at, req.reason = "rejected", user.id, utcnow(), reason
+    db.commit()
+    log.info("%s rejected project request %s (%s)", user.username, rid, req.full_path)
+    sent = mailer.send(db, [req.requester.email or ""], *preq.email_rejected(req, _request_links(db, request, rid)))
+    return _back_to_request(rid, saved="Request rejected." + (f" {req.requester.username} was emailed." if sent else ""))
+
+
+@app.post("/projects/requests/{rid}/cancel")
+def cancel_project_request(rid: int, request: Request, csrf: str = Form(""), user: User = Depends(current_user),
+                           db: Session = Depends(get_db)):
+    check_csrf(request, csrf)
+    req = _request_for(rid, user, db)
+    if req.requester_id != user.id:
+        raise HTTPException(403, "Only the person who made the request can cancel it.")
+    if req.status != "pending":
+        return _back_to_request(rid, error=f"This request is already {preq.STATUSES[req.status].lower()}.")
+    req.status = "cancelled"
+    db.commit()
+    return _back_to_request(rid, saved="Request cancelled.")
 
 
 # ------------------------------------------------------------------ pages

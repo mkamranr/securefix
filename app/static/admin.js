@@ -63,7 +63,7 @@
   form.addEventListener('submit', e => {
     if ($('team-members').hidden) { e.preventDefault(); msg.textContent = 'Pick a group and tick its members first.'; return; }
     if (!form.querySelector('input[name="member"]:checked')
-        && !confirm('No one is ticked. Save anyway and clear the security team?')) e.preventDefault();
+        && !confirm(form.dataset.clearConfirm || 'No one is ticked. Save anyway and clear the security team?')) e.preventDefault();
   });
   if (form.dataset.groupId) loadMembers(form.dataset.groupId, form.dataset.groupPath);
 })();
