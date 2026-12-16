@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text,
                         create_engine, event, inspect, text)
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from .config import settings
 
@@ -190,6 +190,34 @@ if settings.db_url.startswith("sqlite"):
         cur.close()
 
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def _strip_nul(value):
+    """`value` without NUL characters, at any depth of lists and dicts; the same object when it has none."""
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, list):
+        clean = [_strip_nul(v) for v in value]
+        return clean if any(c is not v for c, v in zip(clean, value)) else value
+    if isinstance(value, dict):
+        clean = {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+        changed = len(clean) != len(value) or any(
+            ck is not k or clean[ck] is not v for ck, (k, v) in zip(clean, value.items()))
+        return clean if changed else value
+    return value
+
+
+@event.listens_for(Session, "before_flush")
+def _drop_nul_characters(session, _context, _instances):
+    # PostgreSQL text can't hold NUL (0x00). Model replies and scanned files sometimes contain one, and saving it
+    # would fail the whole analysis, so it's removed from every string before it's written.
+    for obj in (*session.new, *session.dirty):
+        for attr in inspect(obj).mapper.column_attrs:
+            if attr.key in obj.__dict__:
+                value = obj.__dict__[attr.key]
+                clean = _strip_nul(value)
+                if clean is not value:
+                    setattr(obj, attr.key, clean)
 
 
 # Columns added after the first release. create_all doesn't touch existing tables, so init_db adds them.

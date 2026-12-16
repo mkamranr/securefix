@@ -1,4 +1,5 @@
 """End to end: register, save token, pick a commit, run the analysis, open a fix MR."""
+import json
 import re
 import shutil
 from pathlib import Path
@@ -249,6 +250,38 @@ def test_resume_keeps_finished_findings(client, fake_services, monkeypatch):
     assert high["id"] == high_id and high["verdict"] == "true_positive"  # kept, not redone
     assert low["verdict"] == "false_positive"
     assert calls == ["triage", "triage"]  # only the two missing votes of the interrupted finding
+
+
+def test_nul_characters_in_model_replies_are_dropped(client, fake_services, monkeypatch):
+    """PostgreSQL text can't hold NUL (0x00); a model reply containing one must not fail the analysis."""
+    from sqlalchemy import update
+    from app.analyzer import JobRunner
+    from app.db import Finding, SessionLocal
+    from app.llm_client import LLMClient
+    from app.worker import _claim_next
+    h = {"X-CSRF-Token": csrf(client, "/")}
+    with SessionLocal() as db:
+        db.execute(update(Finding).values(cache_key="", code_key="-"))  # no reuse of earlier results
+        db.commit()
+    real_chat = LLMClient.chat_json
+
+    def chat(self, *a, **kw):
+        res, raw = real_chat(self, *a, **kw)
+        if isinstance(res.get("reasoning"), str):
+            res = {**res, "reasoning": "linear\x00-time " + res["reasoning"], "note\x00": ["a\x00b"]}
+        return res, raw + "\x00"
+    monkeypatch.setattr(LLMClient, "chat_json", chat)
+    job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
+                                                       "sha": fake_services.SHA, "severities": ["high", "low"]}).json()["id"]
+    assert _claim_next() == job_id
+    JobRunner(job_id).run()
+    job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["status"] == "done", job.get("error")
+    with SessionLocal() as db:
+        for f in db.query(Finding).filter(Finding.job_id == job_id):
+            assert f.status == "done"
+            assert "linear-time " in f.reasoning and "\x00" not in f.reasoning
+            assert "\\u0000" not in json.dumps([f.votes, f.llm_log, f.evidence, f.fix])  # NUL is written as \u0000
 
 
 def test_admin_llm_settings(client):

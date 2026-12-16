@@ -210,6 +210,7 @@ class JobRunner:
             self.job.status, self.job.error = "failed", str(exc)
         except Exception as exc:  # noqa: BLE001 - surface anything unexpected to the user
             log.exception("Job %s crashed", self.job_id)
+            self.db.rollback()  # a failed database write leaves the session unusable until rolled back
             self.job.status, self.job.error = "failed", f"Unexpected error: {exc}"
         finally:
             self.job.finished_at = utcnow()
