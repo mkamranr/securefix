@@ -1381,7 +1381,7 @@ def post_note(fid: int, request: Request, body: NoteIn | None = None, user: User
             assignees = issue["assignees"]
         elif team:
             assignees = gl.add_issue_assignees(issue["project_id"], issue["iid"], team_ids)
-        note = gl.issue_note(issue["project_id"], issue["iid"], prompts.note_markdown(f))
+        note = gl.issue_note(issue["project_id"], issue["iid"], prompts.note_markdown(f, job, settings.gitlab_url))
     url = f"{issue['web_url']}#note_{note['id']}" if note.get("id") else issue["web_url"]
     if not team:
         where = f"new issue #{issue['iid']} (assigned to you)" if created else f"issue #{issue['iid']}"
@@ -1496,6 +1496,6 @@ def open_fix_mr(fid: int, request: Request, user: User = Depends(current_user), 
             raise HTTPException(409, str(exc)) from exc
         branch = f"vuln-fix/{job.sha[:8]}-{f.id}-{secrets.token_hex(2)}"
         title = f"Fix {f.title[:120]} in {f.file}"
-        mr = gl.create_fix_mr(job.project_id, job.sha, job.branch, branch, changed, title, prompts.note_markdown(f))
+        mr = gl.create_fix_mr(job.project_id, job.sha, job.branch, branch, changed, title, prompts.note_markdown(f, job, settings.gitlab_url))
     _record(f, user, f"fix merge request !{mr['iid']}", mr["web_url"], db, kind="mr", mr_iid=mr["iid"])
     return {"ok": True, "url": mr["web_url"], "iid": mr["iid"]}

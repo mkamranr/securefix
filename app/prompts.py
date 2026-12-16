@@ -142,6 +142,18 @@ def vulnerability_url(f, job, gitlab_url: str) -> str | None:
     return None
 
 
+def vulnerability_ref(f, job, gitlab_url: str) -> str:
+    """Markdown naming the finding's GitLab vulnerability, so the security team can open it from an issue, comment
+    or merge request. Without a vulnerability record (GitLab creates those only for default-branch pipelines) it
+    points at the pipeline's security tab and gives the finding's UUID."""
+    url = vulnerability_url(f, job, gitlab_url)
+    if f.vulnerability_gid:
+        return f"[Vulnerability #{f.vulnerability_gid.rsplit('/', 1)[-1]}]({url})"
+    where = f"[pipeline #{job.pipeline_id} security tab]({url})" if url else f"commit {job.sha[:8]}"
+    return (f"Finding `{f.uuid}` in the {where}. No vulnerability record yet: GitLab creates one when the "
+            f"default branch's pipeline reports this finding.")
+
+
 def _own_posted_note(f) -> dict | None:
     a = next((a for a in f.actions or []
               if a.get("kind") == "note" or str(a.get("type", "")).startswith("analysis posted")), None)
@@ -205,24 +217,26 @@ def issue_markdown(f, job, gitlab_url: str, marker: str) -> str:
     """Description of the issue created for a finding; the triage itself goes in as a comment."""
     base = f"{gitlab_url}/{job.project_path}"
     lines = f"#L{f.start_line}" + (f"-{f.end_line}" if f.end_line and f.end_line != f.start_line else "") if f.start_line else ""
+    idents = ", ".join("`" + i["name"].replace("|", "\|") + "`" for i in (f.identifiers or [])[:4] if i.get("name"))
     parts = [f"**{f.title}**", "",
              "| | |", "| --- | --- |",
-             f"| Severity | {(f.severity or 'unknown').capitalize()} |",
+             f"| Vulnerability | {vulnerability_ref(f, job, gitlab_url)} |",
+             f"| Finding ID | `{f.uuid}` |"]
+    if idents:
+        parts.append(f"| Identifiers | {idents} |")
+    parts += [f"| Severity | {(f.severity or 'unknown').capitalize()} |",
              f"| Scanner | {f.scanner or 'SAST'} |"]
     if f.cwe:
         parts.append(f"| Weakness | {f.cwe} |")
     parts += [f"| Location | [`{f.file}{':' + str(f.start_line) if f.start_line else ''}`]({base}/-/blob/{job.sha}/{f.file}{lines}) |",
               f"| Found in | branch `{job.branch}`, commit {job.sha[:8]} |"]
-    if f.vulnerability_gid:
-        vid = f.vulnerability_gid.rsplit("/", 1)[-1]
-        parts.append(f"| Vulnerability | [#{vid}]({vulnerability_url(f, job, gitlab_url)}) |")
     if f.description:
         parts += ["", "### Scanner description", "", f.description[:8000]]
     parts += ["", "_Created by the vulnerability triage app. Its analysis is posted in the comments._", "", marker]
     return "\n".join(parts)
 
 
-def note_markdown(f) -> str:
+def note_markdown(f, job=None, gitlab_url: str = "") -> str:
     verdict = {"true_positive": "Real vulnerability", "false_positive": "False positive",
                "needs_review": "Needs human review"}.get(f.verdict or "", f.verdict or "Not analyzed")
     conf = f" (confidence {f.confidence:.0%})" if f.confidence is not None else ""
@@ -231,7 +245,10 @@ def note_markdown(f) -> str:
     r = f.reviewed or {}
     if r.get("verdict") == f.verdict and r.get("from_verdict") == "needs_review":
         heading = f"**{verdict}: confirmed by {r.get('by')} after the automated triage needed review**"
-    parts = [heading, "", f"Finding: {f.title} at `{f.file}:{f.start_line}`", "", f.reasoning or "", ""]
+    parts = [heading, "", f"Finding: {f.title} at `{f.file}:{f.start_line}`"]
+    if job is not None:
+        parts.append(f"Vulnerability: {vulnerability_ref(f, job, gitlab_url)}")
+    parts += ["", f.reasoning or "", ""]
     if ev:
         parts += ["Evidence:", ev, ""]
     if f.diff:

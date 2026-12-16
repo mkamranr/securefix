@@ -96,6 +96,11 @@ def test_full_flow(client, fake_services):
     assert issue["assignee_ids"] == [1] and issue["confidential"] is True
     assert "[Low] Hard-coded value in query in app.py:17" == issue["title"]
     assert f"vulntriage-finding: {fp['uuid']}" in issue["description"] and len(issue["notes"]) == 1
+    # Without a vulnerability record, the issue and the comment still say which finding it is and where to see it.
+    table = issue["description"].split("| --- | --- |\n", 1)[1]
+    assert table.startswith(f"| Vulnerability | Finding `{fp['uuid']}` in the [pipeline #")
+    assert "/-/pipelines/" in table.split("\n")[0] and f"| Finding ID | `{fp['uuid']}` |" in table
+    assert f"Vulnerability: Finding `{fp['uuid']}` in the [pipeline #" in issue["notes"][0]
     # The same analysis can't be posted twice; the job shows where it went.
     r = c.post(f"/api/findings/{fp['id']}/note", headers=h)
     assert r.status_code == 409 and "already posted on issue #1 by alice" in r.json()["detail"]
@@ -1355,6 +1360,9 @@ def test_issue_created_from_vulnerability(client, fake_services):
         assert issue["confidential"] is True and issue["assignee_ids"] == [1]
         assert issue["title"].startswith("[High]") and f"vulntriage-finding: {real['uuid']}" in issue["description"]
         assert len(issue["notes"]) == 1 and len(gl.state["issues"]) == 1
+        vuln_link = r"\[Vulnerability #1111\]\(http://[^/]+/grp/app/-/security/vulnerabilities/1111\)"
+        assert re.match(rf"\| Vulnerability \| {vuln_link} \|", issue["description"].split("| --- | --- |\n", 1)[1])
+        assert re.search(rf"Vulnerability: {vuln_link}", issue["notes"][0])
 
         # An older GitLab without the mutation: a plain issue, linked to the vulnerability as related.
         gl.state["old_gitlab"] = True
