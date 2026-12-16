@@ -11,6 +11,9 @@
 
 <p align="center">
   <a href="https://github.com/mkamranr/securefix/actions/workflows/ci.yml"><img alt="CI/CD" src="https://github.com/mkamranr/securefix/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/mkamranr/securefix/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/mkamranr/securefix?label=release&color=2f7cf6"></a>
+  <a href="https://github.com/mkamranr/securefix/pkgs/container/vulntriage"><img alt="Docker image on GHCR" src="https://img.shields.io/badge/image-ghcr.io%2Fmkamranr%2Fvulntriage-2f7cf6?logo=docker&logoColor=white"></a>
+  <a href="https://github.com/mkamranr/securefix/deployments"><img alt="Deployments" src="https://img.shields.io/badge/CD-deployments-2fc477?logo=githubactions&logoColor=white"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-2f7cf6"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-2f7cf6?logo=python&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-web-2f7cf6?logo=fastapi&logoColor=white">
@@ -121,9 +124,18 @@ GitLab REST and GraphQL · semgrep · openpyxl · ldap3 · Docker Compose · ngi
 ## CI/CD
 
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests on SQLite and PostgreSQL and
-builds the Docker image on every push and pull request. Pushing a version tag, e.g. `git tag v1.2.0-p14 && git push
-origin v1.2.0-p14`, also builds the code patch and publishes it with its SHA-256 checksum as a GitHub Release, ready to
-carry into the air-gapped network.
+builds the Docker image on every push and pull request.
+
+- **Docker image (GitHub Packages):** every push to `main` publishes the image to
+  [`ghcr.io/mkamranr/vulntriage`](https://github.com/mkamranr/securefix/pkgs/container/vulntriage), tagged `main` and
+  `sha-<commit>`. A version tag adds `<version>` and `latest`.
+- **Release:** pushing a version tag, e.g. `git tag v1.2.17 && git push origin v1.2.17`, also builds the code patch and
+  publishes it with its SHA-256 checksum as a GitHub Release, ready to carry into the air-gapped network.
+- **Deployments:** both show on the repository's [Deployments](https://github.com/mkamranr/securefix/deployments) page
+  as the `packages` and `release` environments.
+
+Pull it with `docker pull ghcr.io/mkamranr/vulntriage:latest` (or a version). The air-gapped install still uses the
+bundle from `scripts/build-and-export.sh`; see [Deployment](docs/deployment.md).
 
 ## License
 
