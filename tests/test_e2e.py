@@ -727,6 +727,50 @@ def test_shows_issue_posted_by_earlier_analysis(client, fake_services, monkeypat
     assert again["posted"]["issue_iid"] == iid and again["issue"] is None
 
 
+def test_streamed_replies_time_out_only_when_vllm_stalls(client, fake_services, monkeypatch):
+    """Replies are streamed: a long reply that keeps arriving isn't cut off by the timeout; a stalled one is retried
+    once, then fails with a message that says vLLM stalled (not that it can't be reached)."""
+    import httpx
+    from app import llm_client, prompts
+    from app.llm_client import LLMClient, LLMError
+    monkeypatch.setattr(llm_client, "RETRY_PAUSE_S", 0)
+    st = fake_services.vllm.state.stream
+    ask = ("triage", prompts.TRIAGE_SYSTEM, "Location: app.py:7-7", prompts.TRIAGE_SCHEMA)
+    llm = LLMClient()
+    llm.cfg["timeout_s"] = 1
+    llm.http.timeout = httpx.Timeout(1, connect=5)
+    try:
+        st["gap"] = 0.4  # five pieces 0.4 s apart: 2 s in all, twice the timeout, but never silent for 1 s
+        usage = []
+        res, _ = llm.chat_json(*ask[1:], ask[0], usage=usage)
+        assert res["verdict"] == "true_positive" and usage and usage[0] > 0
+        st["gap"] = 0.0
+
+        before, st["stall"] = st["requests"], 1  # stalls once: the retry answers
+        res, _ = llm.chat_json(*ask[1:], ask[0])
+        assert res["verdict"] == "true_positive" and st["requests"] == before + 2
+
+        st["stall"] = 2  # stalls twice: fails, and says what happened
+        with pytest.raises(LLMError) as err:
+            llm.chat_json(*ask[1:], ask[0])
+        assert "sent nothing for 1 s" in str(err.value) and "Can't reach" not in str(err.value)
+
+        st["plain"] = True  # a server or proxy that ignores "stream" and answers plain JSON
+        res, _ = llm.chat_json(*ask[1:], ask[0])
+        assert res["verdict"] == "true_positive"
+    finally:
+        st.update(gap=0.0, stall=0, plain=False)
+        llm.close()
+
+    dead = LLMClient()  # nothing listens there: this one really can't be reached
+    dead.cfg["base_url"] = "http://127.0.0.1:9"
+    dead.http = httpx.Client(base_url="http://127.0.0.1:9/v1", timeout=httpx.Timeout(2, connect=2))
+    with pytest.raises(LLMError) as err:
+        dead.chat_json(*ask[1:], ask[0])
+    assert str(err.value).startswith("Can't reach vLLM at http://127.0.0.1:9")
+    dead.close()
+
+
 def test_cut_off_reply_retried_with_more_tokens(client, fake_services):
     from app import prompts
     from app.llm_client import SHORTER, BadReply, LLMClient

@@ -32,12 +32,13 @@
       </div>
       <div class="col-md-6">
         <label class="form-label" for="f-timeout">Timeout per request (seconds)</label>
-        <input class="form-control" id="f-timeout" name="timeout_s" type="number" min="10" max="3600" value="{{ llm.timeout_s }}" required>
+        <input class="form-control" id="f-timeout" name="timeout_s" type="number" min="10" max="3600" value="{{ llm.timeout_s }}" required aria-describedby="f-timeout-hint">
+        <div class="form-hint" id="f-timeout-hint">Longest time vLLM may send nothing (waiting in its queue, or stalled) before the request fails. Replies are streamed, so long replies aren’t cut off by it.</div>
       </div>
       <div class="col-md-6">
         <label class="form-label" for="f-parallel">Parallel requests</label>
         <input class="form-control" id="f-parallel" name="parallel" type="number" min="1" max="32" value="{{ llm.parallel }}" required>
-        <div class="form-hint">Model requests one analysis sends at the same time; vLLM processes them together. 1 = one after another. Lower it if vLLM runs out of memory or requests time out. Total load = this × worker threads.</div>
+        <div class="form-hint">Model requests one analysis sends at the same time; vLLM processes them together. 1 = one after another. Lower it if vLLM runs out of memory or requests stall. Total load = this × worker threads.</div>
       </div>
       <div class="col-md-6">
         <label class="form-label" for="f-max">Max tokens per reply</label>

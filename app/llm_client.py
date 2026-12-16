@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import threading
+import time
 from functools import lru_cache
 
 import httpx
@@ -22,12 +23,17 @@ class LLMError(Exception):
         self.status = status
 
 
+class _Retry(Exception):
+    """A request that stalled, lost its connection or couldn't connect: tried once more before it fails."""
+
+
 class BadReply(LLMError):
     """vLLM answered, but not with usable JSON (e.g. the reply was cut off at the token limit)."""
 
 
 MAX_TOKENS_RANGE = (1024, 32768)
 CONTEXT_BUDGET_RANGE = (4000, 1000000)  # tokens of code per finding
+RETRY_PAUSE_S = 5  # before the one retry of a request that stalled or lost its connection
 RETRY_TOKENS_CAP = 16384  # a reply cut off at the limit is retried with up to this many tokens
 SHORTER = ("\n\nYour previous answer was too long and was cut off. Answer again with the same JSON object, "
            "keeping every text field short (reasoning under 150 words).")
@@ -141,7 +147,9 @@ class LLMClient:
         self.cfg = llm_config()
         if thinking is not None:
             self.cfg["thinking"] = thinking
-        self.http = httpx.Client(base_url=self.cfg["base_url"], timeout=self.cfg["timeout_s"],
+        # Replies are streamed, so the read timeout is the longest silence (queueing, or a stalled server), not the
+        # length of the whole reply: a long reply that keeps arriving never times out.
+        self.http = httpx.Client(base_url=self.cfg["base_url"], timeout=httpx.Timeout(self.cfg["timeout_s"], connect=30.0),
                                  headers={"Authorization": f"Bearer {self.cfg['api_key']}"})
         # Requests this client (one job) may have open at once; held only around the HTTP call.
         self._slots = threading.BoundedSemaphore(self.cfg["parallel"])
@@ -168,18 +176,60 @@ class LLMClient:
         if self.cfg["structured_output"]:
             body["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": name, "schema": schema, "strict": True}}
+        body["stream"], body["stream_options"] = True, {"include_usage": True}
+        for attempt in (1, 2):
+            try:
+                with self._slots:
+                    return self._send(body, usage)
+            except _Retry as exc:
+                if attempt == 2:
+                    raise LLMError(str(exc)) from exc.__cause__
+                log.warning("%s; retrying once in %s s", exc, RETRY_PAUSE_S)
+                time.sleep(RETRY_PAUSE_S)
+        raise AssertionError("unreachable")
+
+    def _send(self, body: dict, usage: list | None) -> tuple[str, bool]:
+        """Sends one request and reads the streamed reply (or a plain JSON one, if the server doesn't stream)."""
         try:
-            with self._slots:
-                r = self.http.post("/chat/completions", json=body)
+            with self.http.stream("POST", "/chat/completions", json=body) as r:
+                if r.status_code >= 400:
+                    r.read()
+                    raise LLMError(f"vLLM returned {r.status_code}: {r.text[:500]}", r.status_code)
+                if "text/event-stream" not in r.headers.get("content-type", ""):
+                    reply = json.loads(r.read())
+                    if usage is not None:
+                        usage.append((reply.get("usage") or {}).get("completion_tokens") or 0)
+                    choice = reply["choices"][0]
+                    return choice["message"].get("content") or "", choice.get("finish_reason") == "length"
+                parts, finish, tokens = [], None, 0
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    if chunk.get("error"):
+                        err = chunk["error"]
+                        raise LLMError(f"vLLM failed while answering: {err.get('message') if isinstance(err, dict) else err}")
+                    if chunk.get("usage"):
+                        tokens = chunk["usage"].get("completion_tokens") or 0
+                    for c in chunk.get("choices") or []:
+                        parts.append((c.get("delta") or {}).get("content") or "")
+                        finish = c.get("finish_reason") or finish
+                if usage is not None:
+                    usage.append(tokens)
+                return "".join(parts), finish == "length"
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise _Retry(f"Can't reach vLLM at {self.cfg['base_url']}: {exc or type(exc).__name__}") from exc
+        except httpx.ReadTimeout as exc:
+            raise _Retry(f"vLLM sent nothing for {self.cfg['timeout_s']} s while answering (it is reachable, but "
+                         "stalled or overloaded). Retry the failed finding, or on the Admin page raise the timeout or "
+                         "lower Parallel requests.") from exc
+        except (httpx.RemoteProtocolError, httpx.ReadError) as exc:
+            raise _Retry(f"vLLM closed the connection in the middle of the reply: {exc or type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
-            raise LLMError(f"Can't reach vLLM: {exc}") from exc
-        if r.status_code >= 400:
-            raise LLMError(f"vLLM returned {r.status_code}: {r.text[:500]}", r.status_code)
-        reply = r.json()
-        if usage is not None:
-            usage.append((reply.get("usage") or {}).get("completion_tokens") or 0)
-        choice = reply["choices"][0]
-        return choice["message"].get("content") or "", choice.get("finish_reason") == "length"
+            raise LLMError(f"Request to vLLM failed: {exc or type(exc).__name__}") from exc
 
     def chat_json(self, system: str, user: str, schema: dict, name: str,
                   temperature: float = 0.0, max_tokens: int | None = None,

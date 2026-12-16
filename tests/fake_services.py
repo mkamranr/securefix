@@ -6,7 +6,7 @@ import json
 import secrets
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 TOKEN = "glpat-test-token-1234"
 BOB_TOKEN = "glpat-bob-token-5678"
@@ -353,6 +353,9 @@ vllm = FastAPI()
 vllm.state.load = {"now": 0, "peak": 0, "delay": 0.0}  # requests in flight, for the parallel-request tests
 vllm.state.thinking = []  # chat_template_kwargs.enable_thinking of each request
 vllm.state.cut = {"left": 0, "seen": []}  # replies to cut off at the token limit, and each request's (max_tokens, user)
+# Streamed replies: seconds between content pieces, requests that hang after the first chunk, and answering plain
+# JSON (a server that ignores "stream").
+vllm.state.stream = {"gap": 0.0, "stall": 0, "plain": False, "requests": 0}
 
 
 @vllm.get("/v1/models")
@@ -366,13 +369,39 @@ async def chat(request: Request):
     load["peak"] = max(load["peak"], load["now"])
     try:
         await asyncio.sleep(load["delay"])
-        return await _chat(request)
+        body = await request.json()
+        reply = await _chat(body)
     finally:
         load["now"] -= 1
+    st = vllm.state.stream
+    st["requests"] += 1
+    if not body.get("stream") or st["plain"]:
+        return reply
+    stall = st["stall"] > 0
+    st["stall"] -= stall
+    return StreamingResponse(_sse(reply, st["gap"], stall), media_type="text/event-stream")
 
 
-async def _chat(request: Request):
-    body = await request.json()
+async def _sse(reply: dict, gap: float, stall: bool):
+    """The reply as vLLM streams it: a role chunk, the content in pieces, the finish reason, the usage, [DONE]."""
+    def data(obj):
+        return f"data: {json.dumps(obj)}\n\n"
+    yield data({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
+    if stall:
+        await asyncio.sleep(10)  # longer than the tests' timeout; the client gives up first
+        return
+    content = reply["choices"][0]["message"]["content"]
+    size = max(1, -(-len(content) // 5))
+    for i in range(0, len(content), size):
+        if gap:
+            await asyncio.sleep(gap)
+        yield data({"choices": [{"index": 0, "delta": {"content": content[i:i + size]}}]})
+    yield data({"choices": [{"index": 0, "delta": {}, "finish_reason": reply["choices"][0]["finish_reason"]}]})
+    yield data({"choices": [], "usage": reply["usage"]})
+    yield "data: [DONE]\n\n"
+
+
+async def _chat(body: dict):
     system, user = body["messages"][0]["content"], body["messages"][1]["content"]
     cut = vllm.state.cut
     cut["seen"].append((body["max_tokens"], user))
