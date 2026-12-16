@@ -166,7 +166,7 @@ into your clone (`git fetch <name>.bundle feature/<branch>:feature/<branch>`) an
 ### Release flow
 
 1. Create a feature branch and make the change.
-2. Bump `PATCH_VERSION` (e.g. `1.2.0-p14` to `1.2.0-p15`). The deploy job notes it when the version is already installed.
+2. Bump `PATCH_VERSION` (e.g. `1.2.17` to `1.2.18`). The deploy job notes it when the version is already installed.
 3. Push and open a merge request. The pipeline checks the change and builds the patch; download it from the
    `build-patch` job if you want to try it somewhere first.
 4. Merge. The pipeline on `main` deploys it. The job log ends with `Patched to <version>`.

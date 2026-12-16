@@ -27,7 +27,7 @@ check:
     - |
       set -euo pipefail
       version="$(tr -d '[:space:]' < PATCH_VERSION)"
-      [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-p[0-9]+$ ]] || { echo "PATCH_VERSION must look like 1.2.0-p14, not '$version'"; exit 1; }
+      [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-p[0-9]+)?$ ]] || { echo "PATCH_VERSION must look like 1.2.17 or 1.2.0-p14, not '$version'"; exit 1; }
       echo "Patch version: $version"
       for f in $(find . -name '*.sh' -not -path './dist/*'); do bash -n "$f"; done
       echo "Shell scripts: syntax OK"
