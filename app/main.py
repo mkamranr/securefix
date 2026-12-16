@@ -1227,7 +1227,7 @@ def create_job(body: JobIn, request: Request, user: User = Depends(current_user)
     return {"id": job.id, "existing": False}
 
 
-def finding_json(f: Finding, job: AnalysisJob) -> dict:
+def finding_json(f: Finding, job: AnalysisJob, issues: dict | None = None) -> dict:
     out = {k: getattr(f, k) for k in (
         "id", "uuid", "vulnerability_gid", "title", "severity", "scanner", "identifiers", "cwe", "file",
         "start_line", "end_line", "description", "code_flows", "status", "verdict", "confidence", "votes",
@@ -1235,6 +1235,8 @@ def finding_json(f: Finding, job: AnalysisJob) -> dict:
         "context_files", "context_tokens", "error", "actions", "copied_from", "duration_s", "completion_tokens", "reviewed")}
     posted = prompts.posted_note(f)
     out["posted"] = posted and {k: posted.get(k) for k in ("url", "by", "at", "issue_iid", "copied_from_job")}
+    # Not posted from this analysis, but an earlier analysis of the same vulnerability was: its issue
+    out["issue"] = None if posted else (issues or {}).get(f.uuid)
     mr = prompts.fix_mr(f)
     out["mr"] = mr and {k: mr.get(k) for k in ("url", "by", "at", "mr_iid", "copied_from_job")}
     out["original"] = prompts.original_time(f)
@@ -1245,6 +1247,7 @@ def finding_json(f: Finding, job: AnalysisJob) -> dict:
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     job = _job_for(job_id, user, db)
+    issues = prompts.earlier_issues(job)
     return {"id": job.id, "project_path": job.project_path, "project_id": job.project_id, "branch": job.branch,
             "sha": job.sha, "default_branch": job.default_branch, "status": job.status, "progress": job.progress,
             "error": job.error, "by": job.user.username, "can_act": job.user_id == user.id,
@@ -1252,7 +1255,7 @@ def get_job(job_id: int, user: User = Depends(current_user), db: Session = Depen
             "severities": job.severities, "thinking": job.thinking or "on",
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-            "findings": [finding_json(f, job) for f in job.findings]}
+            "findings": [finding_json(f, job, issues) for f in job.findings]}
 
 
 @app.post("/api/jobs/{job_id}/cancel")

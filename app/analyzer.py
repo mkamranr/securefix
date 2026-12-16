@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, false, func, or_, select
 
 from . import gitlab_oauth, prompts
 from .config import settings
@@ -343,38 +343,45 @@ class JobRunner:
         return (old.copied_from or {}).get("thinking") or old.job.thinking or "on"
 
     def _copy_earlier(self, f: Finding, db) -> bool:
-        """Copies the latest finished analysis of the same vulnerability at the same lines with the same code from an
-        earlier analysis of this project, so the model isn't asked again. Analyses made in either thinking mode count,
-        the same mode first; a "Run with thinking on/off" comparison copies only from its own mode."""
-        if not f.code_key:
-            return False
+        """Copies the latest finished analysis of the same vulnerability from an earlier analysis of this project, so
+        the model isn't asked again: at the same commit, the same finding (its code is the same by definition, even when
+        a later pipeline reported its trace differently); at another commit, the same lines with the same code.
+        Analyses made in either thinking mode count, the same mode first; a "Run with thinking on/off" comparison copies
+        only from its own mode."""
+        same_finding = and_(AnalysisJob.sha == self.job.sha, Finding.uuid == f.uuid)
+        same_code = and_(Finding.code_key.in_((f.code_key, "")),  # "": analyzed before code keys existed
+                         Finding.file == f.file, Finding.start_line == f.start_line,
+                         Finding.end_line.is_not_distinct_from(f.end_line), Finding.title == f.title,
+                         Finding.cwe == f.cwe, Finding.scanner == f.scanner) if f.code_key else false()
         candidates = db.scalars(
             select(Finding).join(AnalysisJob, Finding.job_id == AnalysisJob.id)
-            .where(Finding.code_key.in_((f.code_key, "")),  # "": analyzed before code keys existed
+            .where(or_(same_finding, same_code),
                    AnalysisJob.project_id == self.job.project_id, Finding.job_id != f.job_id,
                    *([func.coalesce(AnalysisJob.thinking, "on") == self.thinking] if self.compare else []),
                    func.coalesce(AnalysisJob.context_budget, settings.context_token_budget) == self.budget,
-                   Finding.status == "done", Finding.verdict.is_not(None), Finding.context_tokens > 0,
-                   Finding.file == f.file, Finding.start_line == f.start_line,
-                   Finding.end_line.is_not_distinct_from(f.end_line), Finding.title == f.title,
-                   Finding.cwe == f.cwe, Finding.scanner == f.scanner)
-            .order_by((func.coalesce(AnalysisJob.thinking, "on") == self.thinking).desc(), Finding.id.desc())
+                   Finding.status == "done", Finding.verdict.is_not(None), Finding.context_tokens > 0)
+            .order_by((AnalysisJob.sha == self.job.sha).desc(),
+                      (func.coalesce(AnalysisJob.thinking, "on") == self.thinking).desc(), Finding.id.desc())
             .limit(5)).all()
         for old in candidates:
-            if not old.code_key:  # analyzed before code keys existed: work it out from that commit's files
-                old.code_key = code_key(old, self.job.project_id, lambda p, sha=old.job.sha: self._old_lines(sha, p))
-                if not old.code_key:
-                    old.code_key = "-"  # file gone at that commit: never matches, and isn't looked up again
-            if old.code_key != f.code_key or (self.compare and self._mode(old) != self.thinking):
+            if self.compare and self._mode(old) != self.thinking:
                 continue
+            same = old.job.sha == self.job.sha and old.uuid == f.uuid
+            if not same:
+                if not old.code_key:  # analyzed before code keys existed: work it out from that commit's files
+                    old.code_key = code_key(old, self.job.project_id, lambda p, sha=old.job.sha: self._old_lines(sha, p))
+                    if not old.code_key:
+                        old.code_key = "-"  # file gone at that commit: never matches, and isn't looked up again
+                if not f.code_key or old.code_key != f.code_key:
+                    continue
             for attr in COPIED_FIELDS:
                 setattr(f, attr, getattr(old, attr))
             at = old.job.finished_at or old.job.created_at
+            why = "same vulnerability at the same commit" if same else "same vulnerability, lines and code"
             f.copied_from = {"finding": old.id, "job": old.job_id, "sha": old.job.sha,
-                             "at": at.isoformat() if at else None, "why": "same vulnerability, lines and code",
-                             "thinking": self._mode(old)}
+                             "at": at.isoformat() if at else None, "why": why, "thinking": self._mode(old)}
             f.llm_log = [{"note": f"Copied the analysis of finding #{old.id} (analysis #{old.job_id}, commit "
-                                  f"{old.job.sha[:8]}): same vulnerability, file, lines and code."}]
+                                  f"{old.job.sha[:8]}): {why}."}]
             f.status = "done"
             return True
         return False

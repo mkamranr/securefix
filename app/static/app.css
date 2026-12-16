@@ -166,6 +166,7 @@ li.error { list-style: none; }
 .chip-think-off { background: var(--sf-wait-bg); color: var(--sf-ink-2); }
 .posted { font-size: 0.75rem; padding: 0.14rem 0.55rem; color: var(--sf-muted); border: 1px solid var(--sf-line); }
 .posted-yes { color: var(--sf-fp); border-color: transparent; background: var(--sf-fp-bg); }
+.posted-issue { color: var(--sf-fp); border-color: var(--sf-fp); border-style: dashed; }
 .posted-none { border: 0; padding-left: 0; }
 .tag-copied { margin-left: 0.4rem; padding: 0.05rem 0.45rem; font-size: 0.7rem; vertical-align: 0.1em; color: var(--sf-ink-2); background: var(--sf-wait-bg); }
 @media (prefers-reduced-motion: no-preference) { .busy { animation: pulse 1.4s ease-in-out infinite; } }

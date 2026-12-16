@@ -152,7 +152,7 @@ def test_validation_runs_configured_commands(client, fake_services):
     from app.analyzer import JobRunner
     from app.worker import _claim_next
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))  # force a fresh analysis
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # force a fresh analysis
         db.add(ProjectConfig(gitlab_project_id=1, test_cmd="python3 -c \"import ast,sys; ast.parse(open('app.py').read())\"",
                              rescan_cmd="! grep -n \"'%s'\" {files}"))
         db.commit()
@@ -214,7 +214,7 @@ def test_resume_keeps_finished_findings(client, fake_services, monkeypatch):
     from app.worker import _claim_next, recover_interrupted
     h = {"X-CSRF-Token": csrf(client, "/")}
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))  # no reuse of earlier results
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # no reuse of earlier results
         db.commit()
     job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
                                                        "sha": fake_services.SHA, "severities": ["high", "low"]}).json()["id"]
@@ -266,7 +266,7 @@ def test_nul_characters_in_model_replies_are_dropped(client, fake_services, monk
     from app.worker import _claim_next
     h = {"X-CSRF-Token": csrf(client, "/")}
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))  # no reuse of earlier results
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # no reuse of earlier results
         db.commit()
     real_chat = LLMClient.chat_json
 
@@ -518,7 +518,7 @@ def _run_fresh_job(client, h, fake_services, parallel):
     from app.db import Finding, SessionLocal
     from app.worker import _claim_next
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))  # no reuse of earlier results
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # no reuse of earlier results
         app_settings.save(db, "llm", {"parallel": str(parallel)})
         db.commit()
     job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
@@ -561,7 +561,7 @@ def test_cancel_while_parallel(client, fake_services, monkeypatch):
     from app.worker import _claim_next
     h = {"X-CSRF-Token": csrf(client, "/")}
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))
         app_settings.save(db, "llm", {"parallel": "4"})
         db.commit()
     job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
@@ -591,7 +591,7 @@ def _forget_results():
     from sqlalchemy import update
     from app.db import Finding, SessionLocal
     with SessionLocal() as db:
-        db.execute(update(Finding).values(cache_key="", code_key="-"))
+        db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))
         db.commit()
 
 
@@ -621,18 +621,22 @@ def _count_calls(monkeypatch, fail=None):
 
 
 def test_copies_analysis_from_earlier_scan(client, fake_services, monkeypatch):
-    """A later analysis with the same vulnerability, lines and code copies the earlier result instead of asking the model."""
+    """A later analysis copies the earlier result instead of asking the model: at another commit when the vulnerability,
+    lines and code are the same; at the same commit whenever the earlier analysis finished the finding."""
     from sqlalchemy import update
     from app.analyzer import JobRunner
     from app.db import AnalysisJob, Finding, SessionLocal
+    from app.worker import _claim_next
     h = {"X-CSRF-Token": csrf(client, "/")}
     _forget_results()
     calls = _count_calls(monkeypatch)
     first = _new_job(client, h, fake_services)
     JobRunner(first).run()
     assert calls and client.get(f"/api/jobs/{first}").json()["findings"][0]["copied_from"] is None
-    with SessionLocal() as db:  # as if analyzed before this version: no code key and no exact cache match
+    other_sha = "b" * 40
+    with SessionLocal() as db:  # as if analyzed at another commit before code keys: no key, no exact cache match
         db.execute(update(Finding).where(Finding.job_id == first).values(code_key="", cache_key=""))
+        db.execute(update(AnalysisJob).where(AnalysisJob.id == first).values(sha=other_sha))
         db.commit()
 
     calls.clear()
@@ -642,7 +646,7 @@ def test_copies_analysis_from_earlier_scan(client, fake_services, monkeypatch):
     old, new = (client.get(f"/api/jobs/{j}").json()["findings"] for j in (first, second))
     for o, n in zip(old, new):
         assert n["status"] == "done" and n["copied_from"]["job"] == first and n["copied_from"]["finding"] == o["id"]
-        assert n["copied_from"]["sha"] == fake_services.SHA
+        assert n["copied_from"]["sha"] == other_sha and n["copied_from"]["why"] == "same vulnerability, lines and code"
         assert (n["verdict"], n["confidence"], n["reasoning"], n["diff"]) == (o["verdict"], o["confidence"], o["reasoning"], o["diff"])
         assert n["posted"] is None  # the earlier analysis wasn't posted either
     with SessionLocal() as db:  # the old findings' keys were worked out from that commit's files
@@ -661,14 +665,66 @@ def test_copies_analysis_from_earlier_scan(client, fake_services, monkeypatch):
     r = client.post(f"/api/findings/{new[0]['id']}/note", headers=h)
     assert r.status_code == 409 and len(fake_services.gitlab.state["issues"][-1]["notes"]) == notes
 
-    # Code changed (different key) or the finding moved: the model analyzes it again.
+    # At another commit, code changed (different key) or the finding moved: the model analyzes it again.
     with SessionLocal() as db:
         db.execute(update(Finding).values(code_key="changed", cache_key=""))
+        db.execute(update(AnalysisJob).where(AnalysisJob.id.in_((first, second))).values(sha=other_sha))
         db.commit()
     third = _new_job(client, h, fake_services)
     JobRunner(third).run()
     assert ("triage", "high") in calls and ("triage", "low") in calls
     assert all(f["copied_from"] is None for f in client.get(f"/api/jobs/{third}").json()["findings"])
+
+    # At the same commit, a later pipeline may report the trace differently (another code key): still copied, also
+    # from the other thinking mode.
+    with SessionLocal() as db:
+        db.execute(update(Finding).where(Finding.job_id == third).values(code_key="other-trace", cache_key=""))
+        db.commit()
+    calls.clear()
+    fourth = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
+                                                       "sha": fake_services.SHA, "severities": ["high", "low"],
+                                                       "thinking": "off"}).json()["id"]
+    assert _claim_next() == fourth
+    JobRunner(fourth).run()
+    assert calls == []
+    for f in client.get(f"/api/jobs/{fourth}").json()["findings"]:
+        assert f["copied_from"]["job"] == third and f["copied_from"]["why"] == "same vulnerability at the same commit"
+
+
+def test_shows_issue_posted_by_earlier_analysis(client, fake_services, monkeypatch):
+    """A finding analyzed again (not copied) shows the issue an earlier analysis of the same vulnerability was posted
+    to, and posting it adds a comment there."""
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.analyzer import JobRunner
+    h = {"X-CSRF-Token": csrf(client, "/")}
+    _forget_results()
+    _count_calls(monkeypatch)
+    first = _new_job(client, h, fake_services)
+    JobRunner(first).run()
+    target = client.get(f"/api/jobs/{first}").json()["findings"][0]
+    r = client.post(f"/api/findings/{target['id']}/note", headers=h).json()
+    iid = r["issue_iid"]
+
+    _forget_results()  # the next analysis asks the model again instead of copying
+    second = _new_job(client, h, fake_services)
+    JobRunner(second).run()
+    found = {f["uuid"]: f for f in client.get(f"/api/jobs/{second}").json()["findings"]}
+    again = found[target["uuid"]]
+    assert again["copied_from"] is None and again["posted"] is None
+    assert again["issue"]["issue_iid"] == iid and again["issue"]["job"] == first and "#note_" not in again["issue"]["url"]
+
+    ws = load_workbook(BytesIO(client.get(f"/jobs/{second}/report.xlsx").content))["Findings"]
+    head = [c.value for c in ws[1]]
+    row = next(r for r in ws.iter_rows(min_row=2) if r[head.index("Finding")].value == again["title"])
+    assert row[head.index("GitLab issue")].value == f"#{iid}" and row[head.index("Analysis posted")].value == "No"
+
+    issue = next(i for i in fake_services.gitlab.state["issues"] if i["iid"] == iid)
+    notes = len(issue["notes"])
+    r = client.post(f"/api/findings/{again['id']}/note", headers=h).json()
+    assert r["created"] is False and r["issue_iid"] == iid and len(issue["notes"]) == notes + 1
+    again = next(f for f in client.get(f"/api/jobs/{second}").json()["findings"] if f["id"] == again["id"])
+    assert again["posted"]["issue_iid"] == iid and again["issue"] is None
 
 
 def test_cut_off_reply_retried_with_more_tokens(client, fake_services):
@@ -1279,7 +1335,7 @@ def test_security_team_assignment(client, fake_services):
 
     def fresh_job():
         with SessionLocal() as db:
-            db.execute(update(Finding).values(cache_key="", code_key="-"))  # analyze again: nothing posted yet
+            db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # analyze again: nothing posted yet
             db.commit()
         job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app",
                                                            "branch": "feature/login", "sha": fake_services.SHA,
@@ -1350,7 +1406,7 @@ def test_issue_created_from_vulnerability(client, fake_services):
 
     def fresh_job(gids):
         with SessionLocal() as db:
-            db.execute(update(Finding).values(cache_key="", code_key="-"))  # analyze again: nothing posted yet
+            db.execute(update(Finding).values(cache_key="", code_key="-", context_tokens=0))  # analyze again: nothing posted yet
             db.commit()
         job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app",
                                                            "branch": "feature/login", "sha": fake_services.SHA,

@@ -71,7 +71,9 @@
     if (f.error) parts.push(`<p class="error">${esc(f.error)}</p>`);
     const c = f.copied_from;
     if (c && f.status === 'done') {
-      const why = c.why === 'same code and prompt' ? 'the same code and prompt' : 'the same vulnerability, file, lines and code';
+      const why = c.why === 'same code and prompt' ? 'the same code and prompt'
+        : c.why === 'same vulnerability at the same commit' ? 'the same vulnerability at the same commit'
+        : 'the same vulnerability, file, lines and code';
       parts.push(`<p class="copied-note">Copied from an earlier scan: <a href="/jobs/${esc(c.job)}">analysis #${esc(c.job)}</a> at commit <code>${esc((c.sha || '').slice(0, 8))}</code>${
         c.at ? `, ${esc(when(c.at))}` : ''}${c.thinking && c.thinking !== (job.thinking || 'on') ? ` (made with model thinking ${esc(c.thinking)})` : ''}. It had ${why}, so the model wasn’t asked again.</p>`);
     }
@@ -117,11 +119,13 @@
       const p = f.posted;
       if (p) parts.push(`<p class="act-msg">Posted${p.issue_iid ? ` on issue #${esc(p.issue_iid)}` : ''} by ${esc(p.by)}, ${esc(when(p.at))}${
         p.url ? ` (<a href="${esc(p.url)}" target="_blank" rel="noopener">open comment</a>)` : ''}.</p>`);
+      else if (f.issue) parts.push(`<p class="act-msg">An earlier <a href="/jobs/${esc(f.issue.job)}">analysis #${esc(f.issue.job)}</a> was posted${
+        f.issue.issue_iid ? ` on issue #${esc(f.issue.issue_iid)}` : ''}${f.issue.url ? ` (<a href="${esc(f.issue.url)}" target="_blank" rel="noopener">open issue</a>)` : ''}.</p>`);
       if (m) parts.push(`<p class="act-msg">${mrLine}</p>`);
     } else if (f.status === 'done') {
-      const p = f.posted;
+      const p = f.posted, iss = f.issue;
       const btns = [p ? '<button data-act="note" class="btn done" disabled>Analysis posted ✓</button>'
-                      : `${assignSelect(f.id)}<button class="btn" data-act="note">Post analysis to GitLab issue</button>`];
+                      : `${assignSelect(f.id)}<button class="btn" data-act="note">${iss && iss.issue_iid ? `Add to issue #${esc(iss.issue_iid)}` : 'Post analysis to GitLab issue'}</button>`];
       if (m) btns.push(`<button data-act="mr" class="btn done" disabled>Merge request${mrIid} opened ✓</button>`);
       else if (f.fix && f.diff) btns.push('<button class="btn btn-primary" data-act="mr">Open fix merge request</button>');
       if (f.verdict === 'needs_review') {
@@ -130,7 +134,9 @@
       } else if (f.vulnerability_gid && f.verdict !== 'true_positive') btns.push('<button class="btn btn-outline-danger" data-act="dismiss">Dismiss as false positive</button>');
       const posted = p ? `Already posted${p.issue_iid ? ` on issue #${esc(p.issue_iid)}` : ''}${
         p.copied_from_job ? ` from the earlier <a href="/jobs/${esc(p.copied_from_job)}">analysis #${esc(p.copied_from_job)}</a>` : ''} by ${esc(p.by)}, ${esc(when(p.at))}${
-        p.url ? ` (<a href="${esc(p.url)}" target="_blank" rel="noopener">open comment</a>)` : ''}.` : '';
+        p.url ? ` (<a href="${esc(p.url)}" target="_blank" rel="noopener">open comment</a>)` : ''}.`
+        : iss ? `An earlier <a href="/jobs/${esc(iss.job)}">analysis #${esc(iss.job)}</a> was posted${iss.issue_iid ? ` on issue #${esc(iss.issue_iid)}` : ''}${
+          iss.url ? ` (<a href="${esc(iss.url)}" target="_blank" rel="noopener">open issue</a>)` : ''}. Posting adds this analysis as a comment there.` : '';
       parts.push(`<div class="actions">${btns.join('')}<span class="act-msg" role="status">${[posted, mrLine].filter(Boolean).join(' ')}</span></div>`);
       if (!p) parts.push(teamSize
         ? '<p class="hint">The analysis is added once as a comment on this vulnerability’s GitLab issue. If it has none yet, a confidential issue is created first. <em>Assign to me</em> assigns a new issue to you. <em>Assign to security team</em> makes every team member an assignee, of a new issue or the existing one, so each gets a GitLab To-Do.</p>'
@@ -197,6 +203,7 @@
     el.querySelector('.pick .visually-hidden').textContent = `Select ${f.title} ${analyzable(f) ? 'to analyze it' : 'for posting to GitLab'}`;
     el.querySelector('.f-posted').innerHTML = f.posted
       ? `<span class="posted posted-yes">Posted${f.posted.issue_iid ? ` #${esc(f.posted.issue_iid)}` : ''}</span>`
+      : f.status === 'done' && f.issue ? `<span class="posted posted-issue" title="Posted to this issue from analysis #${esc(f.issue.job)}. This analysis isn't posted yet.">Issue${f.issue.issue_iid ? ` #${esc(f.issue.issue_iid)}` : ''}</span>`
       : f.status === 'done' ? '<span class="posted">Not posted</span>' : '<span class="posted posted-none">—</span>';
     el.dataset.verdict = f.verdict || f.status;
     el.hidden = filter !== 'all' && el.dataset.verdict !== filter;

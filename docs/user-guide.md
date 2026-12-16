@@ -50,6 +50,14 @@ The list shows each finding's severity, verdict, **confidence**, location, the *
 when it was copied from an earlier scan without asking the model) and its GitLab issue. The header shows whether
 the model was thinking, and the summary shows the average time per analyzed finding.
 
+A finding is copied from an earlier analysis of the same commit whenever that one finished it, in either thinking
+mode, even if a later pipeline reported its trace differently. At another commit it's copied when its lines and the
+code around them haven't changed.
+
+The GitLab issue column shows **Posted #N** when this analysis (or the one it was copied from) was posted. It shows
+**Issue #N** when only an earlier analysis of the same vulnerability was posted: the button then reads **Add to issue
+#N** and adds this analysis as a comment on that issue.
+
 Expanded, every finding shows:
 
 - **Verdict**: *Real*, *False positive* or *Needs review* (the independent runs disagreed, or the deciding code

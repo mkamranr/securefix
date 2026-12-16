@@ -2,9 +2,11 @@
 so cached results from older prompts are not reused."""
 import re
 
+from sqlalchemy import select
 from sqlalchemy.orm import object_session
+from sqlalchemy.orm.exc import UnmappedInstanceError
 
-from .db import Finding
+from .db import AnalysisJob, Finding
 
 PROMPT_VERSION = "2026-10-1"
 
@@ -154,13 +156,45 @@ def vulnerability_ref(f, job, gitlab_url: str) -> str:
             f"default branch's pipeline reports this finding.")
 
 
-def _own_posted_note(f) -> dict | None:
-    a = next((a for a in f.actions or []
+def _posted_action(actions) -> dict | None:
+    a = next((a for a in actions or []
               if a.get("kind") == "note" or str(a.get("type", "")).startswith("analysis posted")), None)
     if a and not a.get("issue_iid"):
         m = re.search(r"issue #(\d+)", str(a.get("type", "")))
         a = {**a, "issue_iid": int(m.group(1)) if m else None}
     return a
+
+
+def _own_posted_note(f) -> dict | None:
+    return _posted_action(f.actions)
+
+
+def earlier_issues(job) -> dict[str, dict]:
+    """For the finished findings of `job` whose analysis isn't posted (not even through a copy), the GitLab issue an
+    earlier analysis of the same vulnerability (same finding UUID in the same project) was posted to:
+    {uuid: {issue_iid, url, job, by, at}}. Posting such a finding adds its analysis as a comment on that issue."""
+    try:
+        db = object_session(job)
+    except UnmappedInstanceError:  # not loaded from the database (e.g. a report built in a test)
+        return {}
+    uuids = sorted({f.uuid for f in job.findings if f.status == "done" and f.uuid and not posted_note(f)})
+    out: dict[str, dict] = {}
+    if db is None or not uuids:
+        return out
+    for i in range(0, len(uuids), 500):
+        rows = db.execute(
+            select(Finding.uuid, Finding.job_id, Finding.actions).join(AnalysisJob, Finding.job_id == AnalysisJob.id)
+            .where(AnalysisJob.project_id == job.project_id, Finding.job_id != job.id,
+                   Finding.uuid.in_(uuids[i:i + 500]))
+            .order_by(Finding.id.desc())).all()
+        for uuid, job_id, actions in rows:
+            if uuid in out:
+                continue
+            a = _posted_action(actions)
+            if a and (a.get("issue_iid") or a.get("url")):
+                out[uuid] = {"issue_iid": a.get("issue_iid"), "url": (a.get("url") or "").split("#note_")[0],
+                             "job": job_id, "by": a.get("by"), "at": a.get("at")}
+    return out
 
 
 def _own_fix_mr(f) -> dict | None:

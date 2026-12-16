@@ -10,7 +10,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from .analyzer import SEVERITIES
-from .prompts import fix_mr, posted_note, vulnerability_url
+from .prompts import earlier_issues, fix_mr, posted_note, vulnerability_url
 
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_CELL = 32767  # Excel's limit per cell
@@ -133,11 +133,13 @@ def _findings_sheet(ws, job, gitlab_url: str):
     ws.row_dimensions[1].height = 30
 
     findings = _sorted(job.findings)
+    issues = earlier_issues(job)
     for row, f in enumerate(findings, 2):
         posted = posted_note(f)
         mr = fix_mr(f)
         verdict = _verdict(f)
         issue_url = (posted.get("url") or "").split("#note_")[0] if posted else ""
+        earlier = None if posted else issues.get(f.uuid)  # posted to this issue by an earlier analysis
         vuln_url = vulnerability_url(f, job, gitlab_url)
         vuln_label = (f"Vulnerability #{f.vulnerability_gid.rsplit('/', 1)[-1]}" if f.vulnerability_gid
                       else "Pipeline security report" if vuln_url else "")
@@ -152,8 +154,9 @@ def _findings_sheet(ws, job, gitlab_url: str):
             (f.title, {"align": WRAP}),
             (f.cwe or "", {}),
             (_location(f), {"link": _blob_url(f, job, gitlab_url) if f.file else None, "align": WRAP}),
-            (f"#{posted['issue_iid']}" if posted and posted.get("issue_iid") else ("Posted" if posted else ""),
-             {"link": issue_url or None, "align": CENTER}),
+            (f"#{posted['issue_iid']}" if posted and posted.get("issue_iid") else ("Posted" if posted else
+             (f"#{earlier['issue_iid']}" if earlier and earlier.get("issue_iid") else "")),
+             {"link": issue_url or (earlier or {}).get("url") or None, "align": CENTER}),
             (vuln_label, {"link": vuln_url}),
             ("Yes" if posted else "No", {"style": YES_NO_STYLE["Yes" if posted else "No"], "align": CENTER}),
             (posted.get("by", "") if posted else "", {}),
