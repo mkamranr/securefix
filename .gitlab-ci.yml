@@ -1,0 +1,84 @@
+# GitLab CI/CD for the air-gapped network. Every pipeline checks the code and builds the code patch
+# (dist/vulntriage-patch-<PATCH_VERSION>.tar.gz, kept as a job artifact). A merge to the default branch then deploys
+# that patch to the SecureFix server over SSH, by running the patch's own apply-patch.sh exactly as a manual install
+# does. The manual rollback-production job runs the patch's rollback-patch.sh. Setup: docs/deployment.md.
+#
+# The runner has no access to package indexes, so the patch is built without vendor/ (the installed 1.2.0 images
+# already contain those packages) and the pytest suite runs on GitHub Actions / developer machines instead.
+#
+# Jobs are plain bash and need: bash, coreutils, tar, gzip, and for deploy/rollback openssh-client. On a Docker
+# executor, use an internal image that has them, e.g. uncomment:
+# default:
+#   image: registry.internal/tools/bash-ssh:latest
+#   tags: [securefix-deploy]
+
+stages: [check, build, deploy]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS   # a branch with an open MR runs the MR pipeline only
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+check:
+  stage: check
+  script:
+    - |
+      set -euo pipefail
+      version="$(tr -d '[:space:]' < PATCH_VERSION)"
+      [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-p[0-9]+$ ]] || { echo "PATCH_VERSION must look like 1.2.0-p14, not '$version'"; exit 1; }
+      echo "Patch version: $version"
+      for f in $(find . -name '*.sh' -not -path './dist/*'); do bash -n "$f"; done
+      echo "Shell scripts: syntax OK"
+      if command -v python3 >/dev/null; then
+        python3 - <<'EOF'
+      import ast, pathlib
+      files = sorted(pathlib.Path("app").rglob("*.py"))
+      for p in files:
+          ast.parse(p.read_text(encoding="utf-8"), str(p))
+      print(f"Python: {len(files)} files parse")
+      EOF
+      else echo "Python: skipped (no python3 on the runner)"; fi
+      if command -v node >/dev/null; then
+        for f in app/static/*.js; do node --check "$f"; done; echo "JavaScript: syntax OK"
+      else echo "JavaScript: skipped (no node on the runner)"; fi
+
+build-patch:
+  stage: build
+  needs: [check]
+  variables:
+    VT_PATCH_NO_VENDOR: "1"
+  script:
+    - bash scripts/build-patch.sh "$(tr -d '[:space:]' < PATCH_VERSION)"
+  artifacts:
+    name: "vulntriage-patch-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dist/vulntriage-patch-*.tar.gz
+      - dist/vulntriage-patch-*.tar.gz.sha256
+    expire_in: 30 days
+
+deploy-production:
+  stage: deploy
+  needs: [build-patch]
+  environment:
+    name: production
+  resource_group: production   # one deploy or rollback at a time
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")
+  script:
+    - bash deploy/ci/deploy.sh
+
+rollback-production:
+  stage: deploy
+  needs: []
+  environment:
+    name: production
+    action: access
+  resource_group: production
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  script:
+    - bash deploy/ci/rollback.sh

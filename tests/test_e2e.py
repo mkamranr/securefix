@@ -713,6 +713,75 @@ def test_retry_failed_findings(client, fake_services, monkeypatch):
     assert client.post(f"/api/jobs/{job_id}/retry-failed", headers=h).status_code == 409  # nothing left to retry
 
 
+def test_analyze_selected_findings(client, fake_services, monkeypatch):
+    """Picked skipped or failed findings are analyzed within the same analysis; the rest stays as it was."""
+    from app.analyzer import JobRunner
+    from app.db import AnalysisJob, SessionLocal
+    from app.llm_client import LLMError
+    from app.worker import _claim_next
+    h = {"X-CSRF-Token": csrf(client, "/")}
+    _forget_results()
+    calls = _count_calls(monkeypatch)
+
+    # The low finding is skipped: only high severity was picked.
+    job_id = client.post("/api/jobs", headers=h, json={"project_id": 1, "project_path": "grp/app", "branch": "feature/login",
+                                                        "sha": fake_services.SHA, "severities": ["high"]}).json()["id"]
+    assert _claim_next() == job_id
+    JobRunner(job_id).run()
+    high, low = client.get(f"/api/jobs/{job_id}").json()["findings"]
+    assert high["status"] == "done" and low["status"] == "skipped" and low["reasoning"].startswith("Skipped")
+    url = f"/api/jobs/{job_id}/analyze-findings"
+
+    with SessionLocal() as db:  # not while it runs
+        db.get(AnalysisJob, job_id).status = "running"
+        db.commit()
+    assert client.post(url, headers=h, json={"finding_ids": [low["id"]]}).status_code == 409
+    with SessionLocal() as db:
+        db.get(AnalysisJob, job_id).status = "done"
+        db.commit()
+    assert client.post(url, json={"finding_ids": [low["id"]]}).status_code == 403  # CSRF
+    assert client.post(url, headers=h, json={"finding_ids": []}).status_code == 422
+    assert client.post(url, headers=h, json={"finding_ids": [999999]}).status_code == 400  # not in this analysis
+    assert client.post(url, headers=h, json={"finding_ids": [high["id"]]}).status_code == 409  # already analyzed
+    assert client.post(url, headers=h, json={"finding_ids": [low["id"]]}).json() == {"status": "queued", "queued": 1}
+    low_q = client.get(f"/api/jobs/{job_id}").json()["findings"][1]
+    assert low_q["status"] == "pending" and low_q["reasoning"] == ""
+    assert low_q["actions"][-1]["type"] == "analysis requested (was skipped)"
+
+    calls.clear()
+    assert _claim_next() == job_id
+    JobRunner(job_id).run()
+    job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["status"] == "done"
+    high2, low2 = job["findings"]
+    assert high2 == high  # untouched
+    assert low2["status"] == "done" and low2["verdict"] and not low2["reasoning"].startswith("Skipped")
+    assert calls and all(c[1] == "low" for c in calls)
+
+    # A finding that failed (vLLM unreachable) is picked and analyzed again on its own.
+    _forget_results()
+    broken = {"on": True}
+
+    def fail(system, user, n):
+        if broken["on"] and "app.py:17" in user:
+            raise LLMError("Can't reach vLLM: timed out")
+    calls = _count_calls(monkeypatch, fail)
+    job_id = _new_job(client, h, fake_services)
+    JobRunner(job_id).run()
+    high, low = client.get(f"/api/jobs/{job_id}").json()["findings"]
+    assert high["status"] == "done" and low["status"] == "error" and "timed out" in low["error"]
+    broken["on"] = False
+    calls.clear()
+    r = client.post(f"/api/jobs/{job_id}/analyze-findings", headers=h, json={"finding_ids": [low["id"]]}).json()
+    assert r == {"status": "queued", "queued": 1}
+    assert _claim_next() == job_id
+    JobRunner(job_id).run()
+    high2, low2 = client.get(f"/api/jobs/{job_id}").json()["findings"]
+    assert high2 == high
+    assert low2["status"] == "done" and low2["error"] is None and low2["verdict"]
+    assert calls == [("triage", "low")] * 3
+
+
 def _split_low_vote(monkeypatch):
     """The first triage run of the low finding says it is real, so its runs disagree; returns the model calls."""
     import threading
@@ -849,6 +918,8 @@ def test_shared_analysis_is_read_only(client, fake_services):
                      f"/api/jobs/{job_id}/retry-failed"):
             r = dave.post(path, headers=dh)
             assert r.status_code == 403 and "Only alice can act" in r.json()["detail"], path
+        r = dave.post(f"/api/jobs/{job_id}/analyze-findings", headers=dh, json={"finding_ids": [real["id"]]})
+        assert r.status_code == 403 and "Only alice can act" in r.json()["detail"]
         assert sum(len(i["notes"]) for i in fake_services.gitlab.state["issues"]) == notes
 
         # Run again starts dave's own analysis, which he can act on and an admin (alice) can only view.

@@ -42,7 +42,8 @@ app/
   db.py, config.py
   templates/, static/ server-rendered pages and plain JavaScript, no external assets
 deploy/               docker-compose.yml, nginx.conf, .env.example, install.sh (copied into the bundle)
-deploy/patch/         docker-compose.override.yml, apply-patch.sh, vendor.txt (copied into patches)
+deploy/patch/         docker-compose.override.yml, apply-patch.sh, rollback-patch.sh, vendor.txt (copied into patches)
+deploy/ci/            GitLab CI/CD deploy and rollback over SSH (run by .gitlab-ci.yml)
 docs/                 documentation (copied into bundles and patches)
 scripts/              build-and-export.sh (full bundle, needs Docker), build-patch.sh (code patch, no Docker)
 Dockerfile
@@ -62,3 +63,7 @@ reused.
 | App code, deploy files, pure-Python packages | Patch | `scripts/build-patch.sh <version>-p<n>` |
 
 Both write to `dist/`, which is not committed. See [Deployment](deployment.md) for installing them.
+
+On GitLab, bump `PATCH_VERSION` in your feature branch. Merging it into `main` builds that patch and deploys it to the
+server (see *Automatic deploy with GitLab CI/CD* in [Deployment](deployment.md)). Run the tests before merging,
+because the pipeline can't.

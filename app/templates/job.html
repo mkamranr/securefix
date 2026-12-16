@@ -30,17 +30,20 @@
     <button class="btn" data-filter="true_positive" aria-pressed="false">Real</button>
     <button class="btn" data-filter="needs_review" aria-pressed="false">Needs review</button>
     <button class="btn" data-filter="false_positive" aria-pressed="false">False positive</button>
+    <button class="btn" data-filter="skipped" aria-pressed="false">Skipped</button>
+    <button class="btn" data-filter="error" aria-pressed="false">Failed</button>
   </div>
   <div class="bulkbar" id="bulkbar" hidden>
     <span id="sel-count" class="sel-count">No findings selected</span>
     {% if team_size %}<select class="form-select w-auto" id="assign-selected" aria-label="Assign new issues to"><option value="me">Assign to me</option><option value="team">Assign to security team ({{ team_size }})</option></select>{% endif %}
     <button class="btn btn-primary" id="post-selected" disabled>Post analysis to GitLab issues</button>
+    <button class="btn btn-primary" id="analyze-selected" hidden>Analyze selected</button>
     <button class="btn btn-link" id="clear-sel" hidden>Clear selection</button>
     <span id="bulk-msg" class="act-msg" role="status" aria-live="polite"></span>
   </div>
   <div class="ledger">
     <div class="ledger-head" id="ledger-head" hidden>
-      <label class="pick"><input type="checkbox" id="pick-all"><span class="visually-hidden">Select every analyzed finding that isn't posted yet</span></label>
+      <label class="pick"><input type="checkbox" id="pick-all"><span class="visually-hidden">Select every shown finding that can be posted or analyzed</span></label>
       <div class="cols" aria-hidden="true"><span>Severity</span><span>Verdict</span><span class="r">Confidence</span><span>Finding</span><span class="r">Location</span><span class="r">Time</span><span>GitLab issue</span></div>
     </div>
     <div id="findings"></div>

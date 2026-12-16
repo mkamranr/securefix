@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
@@ -1140,6 +1140,10 @@ class RerunIn(BaseModel):
     thinking: str | None = None
 
 
+class AnalyzeFindingsIn(BaseModel):
+    finding_ids: list[int] = Field(min_length=1, max_length=5000)
+
+
 DEVELOPER = 30  # GitLab shows a project's vulnerabilities from this role up, so other users' analyses do too
 ACCESS_TTL = 300
 _access: dict[tuple[int, int], tuple[bool, float]] = {}  # (user id, project id) -> (Developer or higher, expiry)
@@ -1281,13 +1285,46 @@ def retry_failed(job_id: int, request: Request, user: User = Depends(current_use
     failed = [f for f in job.findings if f.status == "error"]
     if not failed:
         raise HTTPException(409, "This analysis has no failed findings.")
-    for f in failed:
+    n = _requeue(job, failed, user, db, f"Queued to retry {len(failed)} failed finding{'' if len(failed) == 1 else 's'}")
+    return {"status": job.status, "retried": n}
+
+
+@app.post("/api/jobs/{job_id}/analyze-findings")
+def analyze_findings(job_id: int, body: AnalyzeFindingsIn, request: Request, user: User = Depends(current_user),
+                     db: Session = Depends(get_db)):
+    """Analyzes the picked failed or skipped findings within this analysis; everything else in it stays."""
+    check_csrf(request)
+    job = _job_for(job_id, user, db, act=True)
+    if job.status in ("queued", "running"):
+        raise HTTPException(409, "This analysis is still running.")
+    wanted = set(body.finding_ids)
+    picked = [f for f in job.findings if f.id in wanted]
+    if len(picked) != len(wanted):
+        raise HTTPException(400, "Some of the picked findings aren't part of this analysis.")
+    wrong = [f for f in picked if f.status not in ("error", "skipped")]
+    if wrong:
+        raise HTTPException(409, "Only failed or skipped findings can be analyzed again"
+                                 f" ({len(wrong)} of the picked findings are neither).")
+    n = len(picked)
+    _requeue(job, picked, user, db, f"Queued to analyze {n} selected finding{'' if n == 1 else 's'}")
+    return {"status": job.status, "queued": n}
+
+
+def _requeue(job: AnalysisJob, findings: list[Finding], user: User, db: Session, progress: str) -> int:
+    """Sets the findings back to pending and queues the job; the worker resumes it and analyzes only those."""
+    at = utcnow().isoformat()
+    for f in findings:
+        was = "skipped" if f.status == "skipped" else "failed"
+        if f.status == "skipped":
+            f.reasoning = ""  # the "Skipped: ..." note; the analysis writes its own
         f.status, f.error = "pending", None
+        f.actions = [*(f.actions or []), {"type": f"analysis requested (was {was})", "url": None,
+                                          "by": user.username, "at": at}]
     job.status, job.finished_at, job.error = "queued", None, None
-    job.progress = f"Queued to retry {len(failed)} failed finding{'' if len(failed) == 1 else 's'}"
+    job.progress = progress
     db.commit()
-    log.info("%s retries %s failed findings of job %s", user.username, len(failed), job.id)
-    return {"status": job.status, "retried": len(failed)}
+    log.info("%s queues %s findings of job %s again", user.username, len(findings), job.id)
+    return len(findings)
 
 
 # ------------------------------------------------------------------ API: write-back (uses the acting user's token)

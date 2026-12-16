@@ -87,6 +87,7 @@ code. A posted analysis says who confirmed it. The Excel report has a *Reviewed 
 | **Confirm as real & generate fix** / **Mark as false positive** | Only for *Needs review* findings; see *Settling a Needs review finding* above. |
 | **Open vulnerability in GitLab** | Opens the vulnerability page, or the pipeline's security report on branches without a record yet. |
 | **Retry failed** | Analyzes only the findings that failed (e.g. the model was unreachable), in the same analysis. |
+| **Analyze N selected** | Tick one or more *Failed* or *Skipped* findings (the **Failed** and **Skipped** filters and the select-all box help), then choose this to analyze just those, in the same analysis. Skipped findings include ones whose severity wasn't picked and ones already dismissed or resolved in GitLab. Every other result, post and merge request stays as it was. |
 | **Run again** | Starts a new analysis of the same commit with the same thinking setting and the current *Code per finding* budget. Unchanged findings are copied; a new result from the model can be posted to the same issue. |
 | **Run with thinking off / on** | Starts a new analysis of the same commit with the other thinking setting. Results are only copied between analyses with the same setting, so the model really answers again. |
 

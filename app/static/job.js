@@ -4,14 +4,17 @@
   const canAct = root.dataset.canAct === '1';  // only the user who started the analysis; others view it read-only
   const $ = id => document.getElementById(id);
   const rows = new Map();      // finding id -> {el, sig, f}
-  const selected = new Set();  // finding ids picked for posting to GitLab
+  const selected = new Set();  // finding ids picked for posting to GitLab or for analyzing again
   const teamSize = Number(root.dataset.teamSize || 0);  // security team set by an admin; 0: issues go to the poster
   const assignTo = new Map();  // finding id -> 'me' | 'team', kept across redraws
   const assignSelect = fid => !teamSize ? '' : `<select class="form-select w-auto assign-to" aria-label="Assign the issue to">${
     [['me', 'Assign to me'], ['team', `Assign to security team (${teamSize})`]].map(([v, l]) =>
       `<option value="${v}"${(assignTo.get(fid) || 'me') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   let filter = 'all', timer = null, job = null, posting = false;
-  const eligible = f => canAct && f.status === 'done' && !f.posted;
+  const postable = f => canAct && f.status === 'done' && !f.posted;
+  const analyzable = f => canAct && ['error', 'skipped'].includes(f.status);  // failed or skipped: can run again
+  const pickable = f => postable(f) || analyzable(f);
+  const busy = () => !!job && ['queued', 'running'].includes(job.status);
   const pct = c => c != null ? `${Math.round(c * 100)}%` : '';
   const secs = s => { s = Math.round(s); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} m ${String(s % 60).padStart(2, '0')} s`; };
   const modelRan = f => f.status === 'done' && !f.copied_from && f.duration_s != null;
@@ -191,48 +194,72 @@
     else { time.textContent = f.status === 'analyzing' ? '…' : '—'; time.title = ''; }
     time.classList.toggle('muted', !(f.duration_s != null && !f.copied_from));
     el.querySelector('.finding-body').innerHTML = detailHtml(f);
-    el.querySelector('.pick .visually-hidden').textContent = `Select ${f.title} for posting to GitLab`;
+    el.querySelector('.pick .visually-hidden').textContent = `Select ${f.title} ${analyzable(f) ? 'to analyze it' : 'for posting to GitLab'}`;
     el.querySelector('.f-posted').innerHTML = f.posted
       ? `<span class="posted posted-yes">Posted${f.posted.issue_iid ? ` #${esc(f.posted.issue_iid)}` : ''}</span>`
       : f.status === 'done' ? '<span class="posted">Not posted</span>' : '<span class="posted posted-none">—</span>';
     el.dataset.verdict = f.verdict || f.status;
     el.hidden = filter !== 'all' && el.dataset.verdict !== filter;
-    if (!eligible(f)) selected.delete(f.id);
+    if (!pickable(f)) selected.delete(f.id);
     syncBox(el, f);
   }
 
   // ---- selecting several findings and posting their analyses in one go
   function syncBox(el, f) {
     const box = el.querySelector('.pick input');
-    box.disabled = posting || !eligible(f);
+    box.disabled = posting || !pickable(f) || (analyzable(f) && busy());
     box.checked = selected.has(f.id);
     box.title = f.posted ? 'The analysis is already posted to GitLab'
+      : analyzable(f) ? (busy() ? 'Wait until the analysis finishes' : `Select to analyze this ${f.status === 'error' ? 'failed' : 'skipped'} finding`)
       : f.status !== 'done' ? 'Not analyzed yet' : 'Select to post this analysis to GitLab';
   }
 
   function updateBulk() {
     const all = [...rows.values()];
-    const pickable = all.filter(r => !r.el.hidden && eligible(r.f));
-    const picked = pickable.filter(r => selected.has(r.f.id)).length, n = selected.size;
+    const shown = all.filter(r => !r.el.hidden && pickable(r.f) && !(analyzable(r.f) && busy()));
+    const picked = shown.filter(r => selected.has(r.f.id)).length, n = selected.size;
+    const nPost = all.filter(r => selected.has(r.f.id) && postable(r.f)).length;
+    const nRun = all.filter(r => selected.has(r.f.id) && analyzable(r.f)).length;
     $('ledger-head').hidden = !all.length;
-    $('bulkbar').hidden = !canAct || !all.some(r => r.f.status === 'done');
+    $('bulkbar').hidden = !canAct || !all.some(r => ['done', 'error', 'skipped'].includes(r.f.status));
     $('sel-count').textContent = n ? `${n} finding${n === 1 ? '' : 's'} selected` : 'No findings selected';
-    $('post-selected').disabled = posting || !n;
-    $('post-selected').textContent = n ? `Post ${n} to GitLab issues` : 'Post analysis to GitLab issues';
+    $('post-selected').disabled = posting || !nPost;
+    $('post-selected').textContent = nPost ? `Post ${nPost} to GitLab issues` : 'Post analysis to GitLab issues';
+    $('analyze-selected').hidden = !nRun;
+    $('analyze-selected').disabled = posting || busy();
+    $('analyze-selected').textContent = `Analyze ${nRun} selected`;
     $('clear-sel').hidden = posting || !n;
     if (teamSize) $('assign-selected').disabled = posting;
     const pickAll = $('pick-all');
     if (!canAct) pickAll.closest('.pick').style.visibility = 'hidden';
-    pickAll.disabled = posting || !pickable.length;
-    pickAll.checked = !!pickable.length && picked === pickable.length;
-    pickAll.indeterminate = picked > 0 && picked < pickable.length;
-    pickAll.title = pickable.length ? 'Select every analyzed finding that isn’t posted yet' : 'Nothing left to post';
+    pickAll.disabled = posting || !shown.length;
+    pickAll.checked = !!shown.length && picked === shown.length;
+    pickAll.indeterminate = picked > 0 && picked < shown.length;
+    pickAll.title = shown.length ? 'Select every shown finding that can be posted or analyzed' : 'Nothing to post or analyze';
   }
 
   function syncAll() { rows.forEach(r => syncBox(r.el, r.f)); updateBulk(); }
 
+  // ---- analyzing the selected failed or skipped findings again, within this analysis
+  async function analyzeSelected() {
+    const ids = [...rows.values()].filter(r => selected.has(r.f.id) && analyzable(r.f)).map(r => r.f.id);
+    if (!ids.length || busy()) return;
+    const many = ids.length === 1 ? 'this finding' : `these ${ids.length} findings`;
+    if (!confirm(`Analyze ${many} in this analysis? Every other result in it is kept.`)) return;
+    const btn = $('analyze-selected'), msg = $('bulk-msg');
+    btn.disabled = true; msg.textContent = 'Queuing…';
+    try {
+      const r = await api(`/api/jobs/${jobId}/analyze-findings`, { method: 'POST', body: { finding_ids: ids } });
+      ids.forEach(id => selected.delete(id));
+      msg.textContent = `Queued ${r.queued} finding${r.queued === 1 ? '' : 's'} for analysis.`;
+      rows.forEach(r => { r.sig = ''; });
+      await refresh();
+    } catch (e) { msg.textContent = e.message; }
+    syncAll();
+  }
+
   async function postSelected() {
-    const ids = [...rows.values()].filter(r => selected.has(r.f.id) && eligible(r.f)).map(r => r.f.id);
+    const ids = [...rows.values()].filter(r => selected.has(r.f.id) && postable(r.f)).map(r => r.f.id);
     if (!ids.length) return;
     const many = ids.length === 1 ? 'this finding' : `these ${ids.length} findings`;
     const assign = teamSize ? $('assign-selected').value : 'me';
@@ -337,7 +364,7 @@
       r.f = f;
       if (r.sig !== sig) { fill(r.el, f); r.sig = sig; }
     }
-    updateBulk();
+    syncAll();  // the job's state also decides which boxes are enabled
   }
 
   async function refresh() {
@@ -364,12 +391,13 @@
   });
   $('pick-all').addEventListener('change', e => {
     rows.forEach(r => {
-      if (r.el.hidden || !eligible(r.f)) return;
+      if (r.el.hidden || !pickable(r.f) || (analyzable(r.f) && busy())) return;
       if (e.target.checked) selected.add(r.f.id); else selected.delete(r.f.id);
     });
     syncAll();
   });
   $('post-selected').addEventListener('click', postSelected);
+  $('analyze-selected').addEventListener('click', analyzeSelected);
   $('clear-sel').addEventListener('click', () => { selected.clear(); $('bulk-msg').textContent = ''; syncAll(); });
   $('cancel').addEventListener('click', async () => {
     if (!confirm('Cancel this analysis? Findings already analyzed are kept.')) return;
