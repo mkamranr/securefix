@@ -89,6 +89,8 @@ class AnalysisJob(Base):
     severities: Mapped[list | None] = mapped_column(JSON, nullable=True)  # severities to analyze; None = all
     thinking: Mapped[str | None] = mapped_column(String(10), nullable=True)  # on|off; None (older analyses) = on
     context_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)  # tokens of code per finding; None = .env
+    # A "Run with thinking on/off" comparison: copies only from analyses the model made in this job's thinking mode.
+    compare: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)  # queued|running|done|failed|cancelled
     progress: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -222,7 +224,7 @@ def _drop_nul_characters(session, _context, _instances):
 
 # Columns added after the first release. create_all doesn't touch existing tables, so init_db adds them.
 _ADDED_COLUMNS = {
-    "jobs": {"severities": "JSON", "thinking": "VARCHAR(10)", "context_budget": "INTEGER"},
+    "jobs": {"severities": "JSON", "thinking": "VARCHAR(10)", "context_budget": "INTEGER", "compare": "BOOLEAN"},
     "findings": {"code_key": "VARCHAR(64) NOT NULL DEFAULT ''", "copied_from": "JSON", "duration_s": "FLOAT",
                  "completion_tokens": "INTEGER", "reviewed": "JSON"},
     "users": {"auth_source": "VARCHAR(20) NOT NULL DEFAULT 'local'", "display_name": "VARCHAR(200)",

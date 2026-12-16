@@ -1134,6 +1134,7 @@ class JobIn(BaseModel):
     sha: str
     severities: list[str] = DEFAULT_SEVERITIES
     thinking: str | None = None  # on|off; None: the default on the Admin page
+    compare: bool = False  # a thinking on/off comparison: don't copy results made in the other mode
 
 
 class RerunIn(BaseModel):
@@ -1219,7 +1220,7 @@ def create_job(body: JobIn, request: Request, user: User = Depends(current_user)
         return {"id": running.id, "existing": True}
     job = AnalysisJob(user_id=user.id, project_id=body.project_id, project_path=project["path_with_namespace"],
                       branch=body.branch, sha=body.sha, default_branch=project.get("default_branch") or "",
-                      severities=severities, thinking=thinking, context_budget=budget,
+                      severities=severities, thinking=thinking, context_budget=budget, compare=body.compare or None,
                       progress="Waiting for a free worker")
     db.add(job)
     db.commit()
@@ -1271,8 +1272,10 @@ def rerun_job(job_id: int, request: Request, body: RerunIn | None = None, user: 
     check_csrf(request)
     old = _job_for(job_id, user, db)
     thinking = (body and body.thinking) or old.thinking or "on"
+    compare = thinking != (old.thinking or "on")  # "Run with thinking on/off": the model must answer again
     return create_job(JobIn(project_id=old.project_id, project_path=old.project_path, branch=old.branch,
-                            sha=old.sha, severities=old.severities or SEVERITIES, thinking=thinking), request, user, db)
+                            sha=old.sha, severities=old.severities or SEVERITIES, thinking=thinking, compare=compare),
+                      request, user, db)
 
 
 @app.post("/api/jobs/{job_id}/retry-failed")

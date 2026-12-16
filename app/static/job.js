@@ -73,7 +73,7 @@
     if (c && f.status === 'done') {
       const why = c.why === 'same code and prompt' ? 'the same code and prompt' : 'the same vulnerability, file, lines and code';
       parts.push(`<p class="copied-note">Copied from an earlier scan: <a href="/jobs/${esc(c.job)}">analysis #${esc(c.job)}</a> at commit <code>${esc((c.sha || '').slice(0, 8))}</code>${
-        c.at ? `, ${esc(when(c.at))}` : ''}. It had ${why}, so the model wasn’t asked again.</p>`);
+        c.at ? `, ${esc(when(c.at))}` : ''}${c.thinking && c.thinking !== (job.thinking || 'on') ? ` (made with model thinking ${esc(c.thinking)})` : ''}. It had ${why}, so the model wasn’t asked again.</p>`);
     }
     const rv = f.reviewed;
     if (rv) {

@@ -985,7 +985,8 @@ def test_shared_analysis_is_read_only(client, fake_services):
 
 
 def test_thinking_mode_per_analysis(client, fake_services, monkeypatch):
-    """Thinking is chosen per analysis, sent to vLLM, and earlier results are only reused within the same mode."""
+    """Thinking is chosen per analysis and sent to vLLM. A new analysis copies earlier results from either mode; only
+    the "Run with thinking on/off" comparison asks the model again."""
     from io import BytesIO
     from openpyxl import load_workbook
     from app.analyzer import JobRunner
@@ -1008,6 +1009,15 @@ def test_thinking_mode_per_analysis(client, fake_services, monkeypatch):
         assert f["status"] == "done" and f["duration_s"] > 0 and f["completion_tokens"] >= 120
     assert ">Off<" in client.get("/history").text and "Run with thinking on" in client.get(f"/jobs/{off}").text
 
+    # A new analysis of the same commit with thinking on copies the results made with thinking off.
+    calls.clear()
+    cross = client.post("/api/jobs", headers=h, json={**body, "thinking": "on"}).json()["id"]
+    assert _claim_next() == cross
+    JobRunner(cross).run()
+    job_cross = client.get(f"/api/jobs/{cross}").json()
+    assert job_cross["thinking"] == "on" and calls == []
+    assert all(f["copied_from"]["job"] == off and f["copied_from"]["thinking"] == "off" for f in job_cross["findings"])
+
     # The same commit with thinking on asks the model again, and the <think> block doesn't break the JSON.
     sent.clear(); calls.clear()
     on = client.post(f"/api/jobs/{off}/rerun", headers=h, json={"thinking": "on"}).json()["id"]
@@ -1015,7 +1025,7 @@ def test_thinking_mode_per_analysis(client, fake_services, monkeypatch):
     JobRunner(on).run()
     job_on = client.get(f"/api/jobs/{on}").json()
     assert job_on["thinking"] == "on" and calls and set(sent) == {True}
-    assert all(f["copied_from"] is None and f["verdict"] for f in job_on["findings"])
+    assert all(f["copied_from"] is None and f["verdict"] for f in job_on["findings"])  # not from `cross` either
     assert all(f["completion_tokens"] > g["completion_tokens"] for f, g in zip(job_on["findings"], job["findings"]))
 
     # Run again keeps the mode and copies from the analysis made with it: no model calls, no model time.
@@ -1026,6 +1036,9 @@ def test_thinking_mode_per_analysis(client, fake_services, monkeypatch):
     copied = client.get(f"/api/jobs/{again}").json()
     assert copied["thinking"] == "on" and calls == []
     assert all(f["copied_from"]["job"] == on and f["completion_tokens"] is None for f in copied["findings"])
+    from app.db import AnalysisJob, SessionLocal
+    with SessionLocal() as db:
+        assert [bool(db.get(AnalysisJob, i).compare) for i in (off, cross, on, again)] == [False, False, True, False]
 
     ws = load_workbook(BytesIO(client.get(f"/jobs/{off}/report.xlsx").content))
     summary = {r[1].value: r[2].value for r in ws["Summary"].iter_rows(min_row=1) if r[1].value}

@@ -168,6 +168,7 @@ class JobRunner:
             raise GitLabError(str(exc), 401) from exc
         self.gl = GitLabClient(token, user.gitlab_token_type, refresh=gitlab_oauth.refresher(user.id))
         self.thinking = self.job.thinking or "on"  # analyses from before the choice ran with the model's default
+        self.compare = bool(self.job.compare)
         self.llm = LLMClient(thinking=self.thinking == "on")
         self.budget = self.job.budget
         self.workdir = settings.checkouts_dir / f"job-{job_id}"
@@ -336,34 +337,42 @@ class JobRunner:
                 self._old_files[key] = None
         return self._old_files[key]
 
+    @staticmethod
+    def _mode(old: Finding) -> str:
+        """The thinking mode the model actually used for a finished finding, following copies back to the original."""
+        return (old.copied_from or {}).get("thinking") or old.job.thinking or "on"
+
     def _copy_earlier(self, f: Finding, db) -> bool:
         """Copies the latest finished analysis of the same vulnerability at the same lines with the same code from an
-        earlier analysis of this project, so the model isn't asked again."""
+        earlier analysis of this project, so the model isn't asked again. Analyses made in either thinking mode count,
+        the same mode first; a "Run with thinking on/off" comparison copies only from its own mode."""
         if not f.code_key:
             return False
         candidates = db.scalars(
             select(Finding).join(AnalysisJob, Finding.job_id == AnalysisJob.id)
             .where(Finding.code_key.in_((f.code_key, "")),  # "": analyzed before code keys existed
                    AnalysisJob.project_id == self.job.project_id, Finding.job_id != f.job_id,
-                   func.coalesce(AnalysisJob.thinking, "on") == self.thinking,  # A/B runs must ask the model
+                   *([func.coalesce(AnalysisJob.thinking, "on") == self.thinking] if self.compare else []),
                    func.coalesce(AnalysisJob.context_budget, settings.context_token_budget) == self.budget,
                    Finding.status == "done", Finding.verdict.is_not(None), Finding.context_tokens > 0,
                    Finding.file == f.file, Finding.start_line == f.start_line,
                    Finding.end_line.is_not_distinct_from(f.end_line), Finding.title == f.title,
                    Finding.cwe == f.cwe, Finding.scanner == f.scanner)
-            .order_by(Finding.id.desc()).limit(5)).all()
+            .order_by((func.coalesce(AnalysisJob.thinking, "on") == self.thinking).desc(), Finding.id.desc())
+            .limit(5)).all()
         for old in candidates:
             if not old.code_key:  # analyzed before code keys existed: work it out from that commit's files
                 old.code_key = code_key(old, self.job.project_id, lambda p, sha=old.job.sha: self._old_lines(sha, p))
                 if not old.code_key:
                     old.code_key = "-"  # file gone at that commit: never matches, and isn't looked up again
-            if old.code_key != f.code_key:
+            if old.code_key != f.code_key or (self.compare and self._mode(old) != self.thinking):
                 continue
             for attr in COPIED_FIELDS:
                 setattr(f, attr, getattr(old, attr))
             at = old.job.finished_at or old.job.created_at
             f.copied_from = {"finding": old.id, "job": old.job_id, "sha": old.job.sha,
-                             "at": at.isoformat() if at else None, "why": "same vulnerability, lines and code"}
+                             "at": at.isoformat() if at else None, "why": "same vulnerability, lines and code",
+                             "thinking": self._mode(old)}
             f.llm_log = [{"note": f"Copied the analysis of finding #{old.id} (analysis #{old.job_id}, commit "
                                   f"{old.job.sha[:8]}): same vulnerability, file, lines and code."}]
             f.status = "done"
