@@ -1251,12 +1251,14 @@ def test_code_fits_the_model_context(client, fake_services, monkeypatch):
 
         # vLLM doesn't report it, and refuses the first prompts: they're sent again with less code
         monkeypatch.setattr(analyzer, "MIN_CODE_TOKENS", 1)
-        ctx.update(limit=0, advertise=False, too_long=3, prompt_tokens=100000 - 8192 - 6000)
+        # (a 100000-token model that doesn't say so; the refusals report a prompt that would fit if its code were cut
+        # to what this small project has, so the retry keeps all of it and answers)
+        ctx.update(limit=100000, advertise=False, too_long=3, prompt_tokens=(100000 - 8192 - 6000) // 2)
         found = run()
         assert all(s == "done" for s, *_ in found)
         assert any("Code limited" in (log[0].get("note") or "") for *_, log in found)  # the refused one(s)
 
-        ctx.update(too_long=99)  # never fits: the finding fails and says what to change
+        ctx.update(limit=0, too_long=99)  # never fits: the finding fails and says what to change
         found = run()
         assert found and all(s == "error" and "doesn't fit in the model's context" in e and "Code per finding" in e
                              for s, e, *_ in found)
