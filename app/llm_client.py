@@ -185,20 +185,22 @@ class LLMClient:
         self._slots = threading.BoundedSemaphore(self.cfg["parallel"])
         self._context_length: int | None = None
         self._context_checked = False
+        self._context_lock = threading.Lock()  # findings run in parallel: the others wait for the first answer
 
     def context_length(self) -> int | None:
         """The model's context in tokens (vLLM's --max-model-len, from /models), or None if vLLM doesn't say."""
-        if not self._context_checked:
-            self._context_checked = True
-            try:
-                r = self.http.get("/models", timeout=10)
-                r.raise_for_status()
-                for m in r.json().get("data", []):
-                    if m.get("id") == self.cfg["model"] and str(m.get("max_model_len") or "").isdigit():
-                        self._context_length = int(m["max_model_len"])
-            except Exception as exc:  # noqa: BLE001 - without it, a too-long prompt is still retried with less code
-                log.warning("Couldn't read the model's context length: %s", exc)
-        return self._context_length
+        with self._context_lock:
+            if not self._context_checked:
+                try:
+                    r = self.http.get("/models", timeout=10)
+                    r.raise_for_status()
+                    for m in r.json().get("data", []):
+                        if m.get("id") == self.cfg["model"] and str(m.get("max_model_len") or "").isdigit():
+                            self._context_length = int(m["max_model_len"])
+                except Exception as exc:  # noqa: BLE001 - without it, a too-long prompt is still retried with less code
+                    log.warning("Couldn't read the model's context length: %s", exc)
+                self._context_checked = True
+            return self._context_length
 
     def health(self) -> dict:
         model = self.cfg["model"]
