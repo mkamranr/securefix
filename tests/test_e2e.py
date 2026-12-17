@@ -1773,3 +1773,43 @@ def test_history_search_and_pages(client):
     assert '<option value="ops/pager_duty">' in client.get("/history").text
     everyone = client.get("/history", params={"scope": "all", "project": "PAGER"}).text
     assert "of 30 analyses" in everyone and 'name="scope" value="all"' in everyone
+
+
+def test_findings_page_across_analyses(client, fake_services):
+    """Home's Real / Need review cards open a list of those findings across analyses: each vulnerability once, from
+    its latest analysis, To do until something is done about it in GitLab, then Handled; Open shows it in its analysis."""
+    from sqlalchemy import update
+    from app.analyzer import JobRunner
+    from app.db import Finding, SessionLocal
+    h = {"X-CSRF-Token": csrf(client, "/")}
+    with SessionLocal() as db:  # earlier tests posted these vulnerabilities; start with nothing done
+        db.execute(update(Finding).values(actions=[]))
+        db.commit()
+    first = _new_job(client, h, fake_services)
+    JobRunner(first).run()
+    second = _new_job(client, h, fake_services)
+    JobRunner(second).run()
+    real = next(f for f in client.get(f"/api/jobs/{second}").json()["findings"] if f["verdict"] == "true_positive")
+
+    page = client.get("/findings").text
+    assert page.count("<tr>") == 2  # header and the one real vulnerability, though several analyses found it
+    assert f"/jobs/{second}?finding={real['id']}&amp;back=%2Ffindings" in page and "To do (1)" in page
+    home = client.get("/").text
+    assert 'href="/findings"' in home and "1 to do" in home and 'href="/findings?verdict=needs_review"' in home
+
+    opened = client.get(f"/jobs/{second}", params={"finding": real["id"], "back": "/findings"}).text
+    assert '<a href="/findings">‹ Back to Real vulnerabilities</a>' in opened
+    assert "Back to" not in client.get(f"/jobs/{second}", params={"back": "https://evil.example/"}).text
+
+    assert client.post(f"/api/findings/{real['id']}/note", headers=h).status_code == 200
+    page = client.get("/findings").text
+    assert "Nothing to do" in page and "To do (0)" in page and "Handled (1)" in page
+    handled = client.get("/findings", params={"state": "handled"}).text
+    assert handled.count("<tr>") == 2 and re.search(r">Issue #\d+ ↗</a>", handled)
+
+    review = client.get("/findings", params={"verdict": "needs_review", "state": "all"}).text
+    assert real["title"] not in review
+    assert "No real vulnerabilities here in a project matching" in client.get(
+        "/findings", params={"state": "all", "project": "no-such-project"}).text
+    everyone = client.get("/findings", params={"scope": "all", "state": "all"}).text  # an administrator
+    assert 'aria-current="page">Everyone' in everyone and "<th>By</th>" in everyone and real["title"] in everyone

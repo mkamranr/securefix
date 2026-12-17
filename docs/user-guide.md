@@ -116,6 +116,21 @@ The time is wall-clock time for the whole finding: every triage run, waiting for
 its validation. Compare analyses run while vLLM was similarly busy.
 
 ## 6. Shared analyses
+### Findings across projects
+
+On **Home**, click **Real vulnerabilities** or **Need human review** (or choose **Findings** in the left menu). The
+page lists those findings from all your analyses, across projects:
+
+- **Each vulnerability once**, from its most recent analysis. When a later analysis judged it differently (for
+  example *False positive*, or a person reviewed it), it moves to that list. Home counts the same way.
+- **To do** (the default) shows the ones nothing was done about yet. **Handled** shows the ones posted to a GitLab
+  issue, fixed by a merge request, or dismissed, from any analysis of the vulnerability and by anyone. **All** shows
+  both.
+- **Mine**, **Shared with me** and **Everyone** (administrators) work as on History, and so does *Search by project*.
+  The list is sorted by severity, then newest, 25 a page.
+- **Open** takes you to the finding in its analysis, opened and highlighted, to post it, open a fix merge request or
+  settle it. *‹ Back to …* at the top returns to the list.
+
 **History** has three tabs:
 
 - **Mine**: analyses you started.

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ 'Needs review' if verdict == 'needs_review' else 'Real vulnerabilities' }} · SecureFix{% endblock %}
+{% block container_class %}container-fluid{% endblock %}
+{% block content %}
+{% set real = verdict == 'true_positive' %}
+{% set lede %}{% if real %}Findings the model judged real{% else %}Findings the model couldn’t settle, waiting for a person{% endif %}, across projects: each vulnerability once, from its latest analysis. Open one to act on it.{% endset %}
+{{ ui.page_header('Real vulnerabilities' if real else 'Needs review', lede, 'Findings') }}
+<div class="findings-bar mb-3">
+  <nav class="btn-group filters" aria-label="Verdict">
+    <a class="btn{{ ' active' if real }}" href="{{ link(verdict='true_positive', state='todo') }}" {% if real %}aria-current="page"{% endif %}>Real <span class="badge-count">{{ counts.true_positive.todo }}</span></a>
+    <a class="btn{{ ' active' if not real }}" href="{{ link(verdict='needs_review', state='todo') }}" {% if not real %}aria-current="page"{% endif %}>Needs review <span class="badge-count">{{ counts.needs_review.todo }}</span></a>
+  </nav>
+  <nav class="btn-group filters" aria-label="GitLab state">
+    {% for key, label in [('todo', 'To do'), ('handled', 'Handled'), ('all', 'All')] %}
+    <a class="btn{{ ' active' if state == key }}" href="{{ link(state=key) }}" {% if state == key %}aria-current="page"{% endif %}>{{ label }} ({{ counts[verdict][key] }})</a>
+    {% endfor %}
+  </nav>
+  <nav class="btn-group filters" aria-label="Whose analyses">
+    <a class="btn{{ ' active' if scope == 'mine' }}" href="{{ link(scope='mine') }}" {% if scope == 'mine' %}aria-current="page"{% endif %}>Mine</a>
+    <a class="btn{{ ' active' if scope == 'shared' }}" href="{{ link(scope='shared') }}" {% if scope == 'shared' %}aria-current="page"{% endif %}>Shared with me</a>
+    {% if user.is_admin %}<a class="btn{{ ' active' if scope == 'all' }}" href="{{ link(scope='all') }}" {% if scope == 'all' %}aria-current="page"{% endif %}>Everyone</a>{% endif %}
+  </nav>
+</div>
+<p class="text-secondary small mb-3"><strong>To do:</strong> nothing done in GitLab yet. <strong>Handled:</strong> posted to an issue, fixed by a merge request, or dismissed, from any analysis of the vulnerability.</p>
+{% if shared_error == 'token' %}
+  <div class="card"><div class="card-body empty"><a href="/settings#gitlab">Connect GitLab</a> to see findings of projects you work on.</div></div>
+{% else %}
+<form class="history-search mb-3" method="get" action="/findings" role="search">
+  {% if not real %}<input type="hidden" name="verdict" value="needs_review">{% endif %}
+  {% if state != 'todo' %}<input type="hidden" name="state" value="{{ state }}">{% endif %}
+  {% if scope != 'mine' %}<input type="hidden" name="scope" value="{{ scope }}">{% endif %}
+  <label class="visually-hidden" for="findings-project">Project</label>
+  <input class="form-control" id="findings-project" name="project" type="search" value="{{ project }}" list="findings-projects"
+         placeholder="Search by project…" autocomplete="off">
+  <datalist id="findings-projects">{% for p in projects %}<option value="{{ p }}">{% endfor %}</datalist>
+  <button class="btn" type="submit">Search</button>
+  {% if project %}<a class="btn btn-link" href="{{ link(project='') }}">Clear</a>{% endif %}
+</form>
+{% if not rows %}
+  <div class="card"><div class="card-body empty">
+    {% if project %}No {{ 'real vulnerabilities' if real else 'findings needing review' }} here in a project matching “{{ project }}”.
+    {% elif state == 'todo' and counts[verdict].all %}Nothing to do: {{ 'every real vulnerability' if real else 'every finding needing review' }} has been handled.
+    {% else %}None yet.{% endif %}
+  </div></div>
+{% else %}
+<div class="card">
+<div class="table-responsive">
+<table class="table table-vcenter card-table sf-table findings-table">
+  <thead><tr><th>Severity</th><th>Finding</th><th>Project</th><th>Commit</th><th class="num">Confidence</th><th>Analyzed</th><th>GitLab</th>{% if scope != 'mine' %}<th>By</th>{% endif %}<th><span class="visually-hidden">Open</span></th></tr></thead>
+  <tbody>
+  {% for f in rows %}{% set h = done.get((f.job.project_id, f.uuid)) %}
+    <tr>
+      <td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
+      <td><strong>{{ f.title }}</strong><div class="sub"><code>{{ f.file }}{% if f.start_line %}:{{ f.start_line }}{% endif %}</code></div></td>
+      <td>{{ f.job.project_path }}</td>
+      <td>{{ f.job.branch }}<div class="sub"><code>{{ f.job.sha[:8] }}</code> · <a href="/jobs/{{ f.job_id }}">analysis #{{ f.job_id }}</a></div></td>
+      <td class="num">{% if f.confidence is not none %}{{ (f.confidence * 100) | round | int }}%{% else %}—{% endif %}</td>
+      <td>{{ (f.job.finished_at or f.job.created_at) | ago }}</td>
+      <td>{% if h %}{% if h.url %}<a class="posted" href="{{ h.url }}" target="_blank" rel="noopener" title="By {{ h.by }}">{{ h.label }} ↗</a>{% else %}<span class="posted" title="By {{ h.by }}">{{ h.label }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      {% if scope != 'mine' %}<td title="{{ f.job.user.username }}">{{ f.job.user.display_name or f.job.user.username }}</td>{% endif %}
+      <td><a class="btn btn-sm" href="/jobs/{{ f.job_id }}?{{ {'finding': f.id, 'back': here} | urlencode }}">Open</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="card-footer history-pages">
+  <span class="text-secondary">{{ first }}–{{ first + rows | length - 1 }} of {{ total }}{% if project %} matching “{{ project }}”{% endif %}</span>
+  {% if pages > 1 %}
+  <nav aria-label="Pages" class="ms-auto d-flex align-items-center gap-2">
+    {% if prev_link %}<a class="btn btn-sm" href="{{ prev_link }}" rel="prev">‹ Previous</a>{% else %}<span class="btn btn-sm disabled" aria-disabled="true">‹ Previous</span>{% endif %}
+    <span>Page {{ page }} of {{ pages }}</span>
+    {% if next_link %}<a class="btn btn-sm" href="{{ next_link }}" rel="next">Next ›</a>{% else %}<span class="btn btn-sm disabled" aria-disabled="true">Next ›</span>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

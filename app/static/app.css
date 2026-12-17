@@ -380,3 +380,13 @@ body.auth { min-height: 100vh;
 /* History: project search and page links */
 .history-search { display: flex; gap: .5rem; max-width: 36rem; }
 .history-pages { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+
+/* Home cards that open a list, and the Findings page */
+a.stat-link { color: inherit; text-decoration: none; transition: box-shadow .15s, transform .15s; }
+a.stat-link:hover, a.stat-link:focus-visible { box-shadow: 0 4px 14px rgba(0, 0, 0, .12); transform: translateY(-1px); }
+.stat .stat-sub { display: block; font-size: .78rem; }
+.findings-bar { display: flex; flex-wrap: wrap; gap: .75rem; }
+.badge-count { display: inline-block; min-width: 1.4em; padding: 0 .35em; margin-left: .3em; border-radius: 1em;
+  background: var(--sf-wait-bg); font-size: .78em; font-weight: 600; }
+.findings-table .sub { color: var(--sf-muted); font-size: .82rem; }
+.finding.flash { outline: 2px solid var(--sf-review); outline-offset: 2px; transition: outline-color 1s; }

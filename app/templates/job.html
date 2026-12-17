@@ -5,7 +5,7 @@
 <div id="job" data-job-id="{{ job.id }}" data-can-act="{{ 1 if can_act else 0 }}" data-team-size="{{ team_size }}">
   <header class="page-header job-head">
     <div>
-      <div class="page-pretitle"><a href="/history">History</a> › Analysis #{{ job.id }}</div>
+      <div class="page-pretitle">{% if back %}<a href="{{ back }}">‹ Back to {{ 'Needs review' if 'needs_review' in back else 'Real vulnerabilities' }}</a> · {% endif %}<a href="/history">History</a> › Analysis #{{ job.id }}</div>
       <h1 class="page-title"><span id="job-project">{{ job.project_path }}</span></h1>
       <p class="text-secondary">Branch <strong>{{ job.branch }}</strong> at <code>{{ job.sha[:8] }}</code> · started by {{ job.user.display_name or job.user.username }} {{ job.created_at | ago }}</p>
       <p class="text-secondary">Severities analyzed: {% for s in (job.severities or ['all']) %}<span class="sev sev-{{ s }}">{{ s }}</span> {% endfor %}

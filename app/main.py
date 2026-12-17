@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import gitlab_oauth, ldap_auth, mailer, project_admins, prompts, report, security_team, worker
+from . import findings_view, gitlab_oauth, ldap_auth, mailer, project_admins, prompts, report, security_team, worker
 from . import project_requests as preq
 from .analyzer import DEFAULT_SEVERITIES, SEVERITIES
 from .config import settings
@@ -987,11 +987,13 @@ def cancel_project_request(rid: int, request: Request, csrf: str = Form(""), use
 @app.get("/", response_class=HTMLResponse)
 def home_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     mine = AnalysisJob.user_id == user.id
-    verdicts = dict(db.execute(select(Finding.verdict, func.count()).join(AnalysisJob).where(mine)
-                               .group_by(Finding.verdict)).all())
+    # each vulnerability once, from its latest analysis, as on the Findings page the Real and Review cards open
+    latest = findings_view.latest(db, mine)
+    c = findings_view.counts(latest, findings_view.handled(db, latest))
     stats = {"jobs": db.scalar(select(func.count(AnalysisJob.id)).where(mine)) or 0,
-             "real": verdicts.get("true_positive", 0), "review": verdicts.get("needs_review", 0),
-             "fp": verdicts.get("false_positive", 0)}
+             "real": c["true_positive"]["all"], "real_todo": c["true_positive"]["todo"],
+             "review": c["needs_review"]["all"], "review_todo": c["needs_review"]["todo"],
+             "fp": c["false_positive"]["all"]}
     recent = db.scalars(select(AnalysisJob).where(mine).order_by(AnalysisJob.id.desc()).limit(8)).all()
     active = db.scalar(select(func.count(AnalysisJob.id)).where(AnalysisJob.status.in_(["queued", "running"]))) or 0
     return render(request, "home.html", user, stats=stats, recent=recent, active=active,
@@ -1059,15 +1061,65 @@ def history_page(request: Request, user: User = Depends(current_user), db: Sessi
                   next_link=link(page + 1) if page < pages else "")
 
 
+@app.get("/findings", response_class=HTMLResponse)
+def findings_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db),
+                  verdict: str = "true_positive", state: str = "todo", scope: str = "mine", project: str = "",
+                  page: int = 1):
+    """Real vulnerabilities or Needs review findings across projects: each vulnerability once, from its latest
+    analysis in the scope (mine, shared or all, as on History), To do (nothing done in GitLab yet), Handled or All."""
+    if verdict not in ("true_positive", "needs_review"):
+        verdict = "true_positive"
+    if state not in ("todo", "handled", "all"):
+        state = "todo"
+    if scope not in ("mine", "shared", "all") or (scope == "all" and not user.is_admin):
+        scope = "mine"
+    project = project.strip()[:200]
+    where = {"mine": AnalysisJob.user_id == user.id, "shared": AnalysisJob.user_id != user.id,
+             "all": AnalysisJob.id.is_not(None)}[scope]
+    shared_error = ""
+    if scope == "shared" and not user.gitlab_token_enc:
+        latest, shared_error = [], "token"
+    else:
+        latest = findings_view.latest(db, where)
+        if scope == "shared" and latest:
+            with gitlab_for(user) as gl:  # one GitLab check per project, cached
+                allowed = {pid for pid in {f.job.project_id for f in latest} if _can_view_project(user, pid, gl)}
+            latest = [f for f in latest if f.job.project_id in allowed]
+    projects = sorted({f.job.project_path for f in latest})
+    if project:
+        latest = [f for f in latest if project.lower() in f.job.project_path.lower()]
+    done = findings_view.handled(db, latest)
+    counts = findings_view.counts(latest, done)
+    shown = sorted((f for f in latest if f.verdict == verdict and (
+        state == "all" or ((f.job.project_id, f.uuid) in done) == (state == "handled"))), key=findings_view.sort_key)
+    total = len(shown)
+    pages = max(1, -(-total // HISTORY_PAGE))
+    page = min(max(1, page), pages)
+    rows = shown[(page - 1) * HISTORY_PAGE:page * HISTORY_PAGE]
+
+    def link(**change):
+        params = {"verdict": verdict, "state": state, "scope": scope, "project": project, "page": 1, **change}
+        defaults = {"verdict": "true_positive", "state": "todo", "scope": "mine", "project": "", "page": 1}
+        return "/findings" + ("?" + q if (q := urlencode({k: v for k, v in params.items() if v != defaults[k]})) else "")
+    here = link(page=page)
+    return render(request, "findings.html", user, rows=rows, done=done, counts=counts, verdict=verdict, state=state,
+                  scope=scope, project=project, projects=projects, shared_error=shared_error, page=page, pages=pages,
+                  total=total, first=(page - 1) * HISTORY_PAGE + 1, link=link, here=here,
+                  prev_link=link(page=page - 1) if page > 1 else "", next_link=link(page=page + 1) if page < pages else "")
+
+
 HISTORY_PAGE = 25  # analyses per History page
 HISTORY_SHARED_MAX = 1000  # other users' analyses checked against GitLab for Shared with me
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)
-def job_page(job_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def job_page(job_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db),
+             back: str = ""):
     job = _job_for(job_id, user, db)
+    # opened from the Findings page: a link back to the same list (only that page, never another site)
+    back = back if re.fullmatch(r"/findings(\?[\w=&%.+-]*)?", back) else ""
     return render(request, "job.html", user, job=job, can_act=job.user_id == user.id,
-                  team_size=len(security_team.team(db)["members"]))
+                  team_size=len(security_team.team(db)["members"]), back=back)
 
 
 @app.get("/jobs/{job_id}/report.xlsx")

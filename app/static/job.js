@@ -11,6 +11,8 @@
     [['me', 'Assign to me'], ['team', `Assign to security team (${teamSize})`]].map(([v, l]) =>
       `<option value="${v}"${(assignTo.get(fid) || 'me') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   let filter = 'all', timer = null, job = null, posting = false;
+  // Opened from the Findings page: show that finding, open, once it has been drawn
+  let focus = Number(new URLSearchParams(location.search).get('finding')) || null;
   const postable = f => canAct && f.status === 'done' && !f.posted;
   const analyzable = f => canAct && ['error', 'skipped'].includes(f.status);  // failed or skipped: can run again
   const pickable = f => postable(f) || analyzable(f);
@@ -379,11 +381,25 @@
     try {
       const j = await api(`/api/jobs/${jobId}`);
       render(j);
+      showFocus();
       if (['queued', 'running'].includes(j.status)) timer = setTimeout(refresh, 3000);
     } catch (e) {
       $('job-error').hidden = false; $('job-error').textContent = e.message;
       timer = setTimeout(refresh, 10000);
     }
+  }
+
+  function showFocus() {
+    const r = focus && rows.get(focus);
+    if (!r) return;
+    focus = null;
+    r.el.hidden = false;
+    const head = r.el.querySelector('.finding-head');
+    if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    r.el.classList.add('flash');
+    r.el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    head.focus({ preventScroll: true });
+    setTimeout(() => r.el.classList.remove('flash'), 2500);
   }
 
   $('filters').addEventListener('click', e => {

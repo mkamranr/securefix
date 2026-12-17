@@ -52,6 +52,7 @@
             {{ nav('/', 'home', 'Home', path == '/') }}
             {{ nav('/analyze', 'code', 'Analyze commit', path == '/analyze') }}
             {{ nav('/history', 'history', 'History', path.startswith('/history') or path.startswith('/jobs')) }}
+            {{ nav('/findings', 'bug', 'Findings', path.startswith('/findings')) }}
             <li class="nav-item sf-nav-heading" role="presentation">Projects</li>
             {{ nav('/projects/new', 'folder', 'Request a project', path == '/projects/new') }}
             <li class="nav-item{{ ' active' if path.startswith('/projects/requests') }}">
