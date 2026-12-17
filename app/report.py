@@ -220,7 +220,7 @@ def _summary_sheet(ws, job, gitlab_url: str, generated_by: str):
         ("Branch", job.branch, None),
         ("Commit", job.sha, f"{project_url}/-/commit/{job.sha}"),
         ("Analysis", f"#{job.id}", None),
-        ("Started by", job.user.username if job.user else "", None),
+        ("Started by", (getattr(job.user, "display_name", None) or job.user.username) if job.user else "", None),
         ("Status", (job.status or "").capitalize(), None),
         ("Started", _when(job.created_at), None),
         ("Finished", _when(job.finished_at), None),

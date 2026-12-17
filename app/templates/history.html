@@ -3,17 +3,28 @@
 {% block title %}History · SecureFix{% endblock %}
 {% block container_class %}container-fluid{% endblock %}
 {% block content %}
-{% set lede %}{% if scope == 'shared' %}Analyses other people ran on projects where you’re Developer or higher in GitLab. You can view them and download their reports.{% elif scope == 'all' %}Every analysis in the app.{% else %}Analyses you started.{% endif %} The 200 most recent are shown.{% endset %}
+{% set lede %}{% if scope == 'shared' %}Analyses other people ran on projects where you’re Developer or higher in GitLab. You can view them and download their reports.{% elif scope == 'all' %}Every analysis in the app.{% else %}Analyses you started.{% endif %}{% endset %}
 {{ ui.page_header('History', lede) }}
 <nav class="btn-group mb-3 filters" aria-label="Whose analyses">
   <a class="btn{{ ' active' if scope == 'mine' }}" href="/history" {% if scope == 'mine' %}aria-current="page"{% endif %}>Mine</a>
   <a class="btn{{ ' active' if scope == 'shared' }}" href="/history?scope=shared" {% if scope == 'shared' %}aria-current="page"{% endif %}>Shared with me</a>
   {% if user.is_admin %}<a class="btn{{ ' active' if scope == 'all' }}" href="/history?scope=all" {% if scope == 'all' %}aria-current="page"{% endif %}>Everyone</a>{% endif %}
 </nav>
+{% if shared_error != 'token' %}
+<form class="history-search mb-3" method="get" action="/history" role="search">
+  {% if scope != 'mine' %}<input type="hidden" name="scope" value="{{ scope }}">{% endif %}
+  <label class="visually-hidden" for="history-project">Project</label>
+  <input class="form-control" id="history-project" name="project" type="search" value="{{ project }}" list="history-projects"
+         placeholder="Search by project…" autocomplete="off">
+  <datalist id="history-projects">{% for p in projects %}<option value="{{ p }}">{% endfor %}</datalist>
+  <button class="btn" type="submit">Search</button>
+  {% if project %}<a class="btn btn-link" href="/history{{ '?scope=' ~ scope if scope != 'mine' }}">Clear</a>{% endif %}
+</form>
+{% endif %}
 {% if shared_error == 'token' %}
   <div class="card"><div class="card-body empty"><a href="/settings#gitlab">Connect GitLab</a> to see analyses of projects you work on.</div></div>
 {% elif not jobs %}
-  <div class="card"><div class="card-body empty">{% if scope == 'shared' %}No one else has analyzed a project where you’re Developer or higher yet.{% else %}No analyses yet. <a href="/analyze">Pick a commit to analyze</a>.{% endif %}</div></div>
+  <div class="card"><div class="card-body empty">{% if project %}No analyses of a project matching “{{ project }}”.{% elif scope == 'shared' %}No one else has analyzed a project where you’re Developer or higher yet.{% else %}No analyses yet. <a href="/analyze">Pick a commit to analyze</a>.{% endif %}</div></div>
 {% else %}
 <div class="card">
 <div class="table-responsive">
@@ -34,12 +45,22 @@
       <td class="num {{ 'num-fp' if c.get('false_positive') }}">{{ c.get('false_positive', 0) }}</td>
       <td>{{ j.created_at | ago }}</td>
       <td>{% if j.finished_at %}{{ j.finished_at | ago }}{% else %}<span class="muted">—</span>{% endif %}</td>
-      {% if scope != 'mine' %}<td>{{ j.user.username }}</td>{% endif %}
+      {% if scope != 'mine' %}<td title="{{ j.user.username }}">{{ j.user.display_name or j.user.username }}</td>{% endif %}
       <td><a class="xlsx-link" href="/jobs/{{ j.id }}/report.xlsx" download title="Download analysis #{{ j.id }} as an Excel report">{{ icon('download') }} Excel</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
+<div class="card-footer history-pages">
+  <span class="text-secondary">{{ first }}–{{ first + jobs | length - 1 }} of {{ total }} analys{{ 'is' if total == 1 else 'es' }}{% if project %} matching “{{ project }}”{% endif %}</span>
+  {% if pages > 1 %}
+  <nav aria-label="History pages" class="ms-auto d-flex align-items-center gap-2">
+    {% if prev_link %}<a class="btn btn-sm" href="{{ prev_link }}" rel="prev">‹ Previous</a>{% else %}<span class="btn btn-sm disabled" aria-disabled="true">‹ Previous</span>{% endif %}
+    <span>Page {{ page }} of {{ pages }}</span>
+    {% if next_link %}<a class="btn btn-sm" href="{{ next_link }}" rel="next">Next ›</a>{% else %}<span class="btn btn-sm disabled" aria-disabled="true">Next ›</span>{% endif %}
+  </nav>
+  {% endif %}
 </div>
 </div>
 {% endif %}

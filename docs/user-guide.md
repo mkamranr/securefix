@@ -94,7 +94,7 @@ code. A posted analysis says who confirmed it. The Excel report has a *Reviewed 
 | **Dismiss as false positive** | Only for findings with a vulnerability record (default branch). Never automatic. |
 | **Confirm as real & generate fix** / **Mark as false positive** | Only for *Needs review* findings; see *Settling a Needs review finding* above. |
 | **Open vulnerability in GitLab** | Opens the vulnerability page, or the pipeline's security report on branches without a record yet. |
-| **Retry failed** | Analyzes only the findings that failed, in the same analysis. The error says why: *Can't reach vLLM* (no connection), *vLLM sent nothing for N s* (vLLM stalled or was overloaded; long replies don't time out), or a reply that wasn't valid JSON. A stalled request was already retried once. |
+| **Retry failed** | Analyzes only the findings that failed, in the same analysis. The error says why: *Can't reach vLLM* (no connection), *vLLM sent nothing for N s* (vLLM stalled or was overloaded; long replies don't time out), *The code for this finding doesn't fit in the model's context* (lower *Code per finding* or *Max tokens per reply*, then use **Run again**: Retry failed keeps the analysis's code budget), or a reply that wasn't valid JSON. A stalled request was already retried once, and a prompt that was too long was already sent once more with less code. |
 | **Analyze N selected** | Tick one or more *Failed* or *Skipped* findings (the **Failed** and **Skipped** filters and the select-all box help), then choose this to analyze just those, in the same analysis. Skipped findings include ones whose severity wasn't picked and ones already dismissed or resolved in GitLab. Every other result, post and merge request stays as it was. |
 | **Run again** | Starts a new analysis of the same commit with the same thinking setting and the current *Code per finding* budget. Unchanged findings are copied; a new result from the model can be posted to the same issue. |
 | **Run with thinking off / on** | Starts a new analysis of the same commit with the other thinking setting, to compare the two. This comparison only copies results made with its own setting, so the model really answers again. Any other new analysis copies unchanged findings from earlier analyses made with either setting (the same setting first); the *Copied* note says when the result was made with the other one. |
@@ -123,6 +123,11 @@ its validation. Compare analyses run while vLLM was similarly busy.
   is the same role GitLab requires to see a project's vulnerabilities. Your role is checked with your own GitLab
   token, so you need to have saved one.
 - **Everyone** (administrators only): every analysis in the app.
+
+On each tab, **Search by project** keeps the analyses whose project path contains what you type (the list suggests
+the projects on that tab). The list shows 25 analyses a page, newest first, with **Previous** and **Next** below it.
+The **By** column shows the name of the person who started the analysis (from Windows or GitLab sign-in), or their
+login when the app has no name for them.
 
 Someone else's analysis opens **read-only**. You can see every result and download the Excel report, but you can't
 post analyses, open fix merge requests, dismiss findings, or cancel or retry the analysis. Only the person who started

@@ -48,7 +48,8 @@
       <div class="col-md-6">
         <label class="form-label" for="f-budget">Code per finding (tokens)</label>
         <input class="form-control" id="f-budget" name="context_budget" type="number" min="4000" max="1000000" step="1000" value="{{ llm.context_budget }}" required>
-        <div class="form-hint">Most code the model sees for one finding (the finding’s file, taint trace, called functions, callers, configuration). More is slower and can lower precision. Code, prompts and reply (with thinking) must fit vLLM’s <code>--max-model-len</code>. New analyses and <em>Run again</em> use it.</div>
+        <div class="form-hint">Most code the model sees for one finding (the finding’s file, taint trace, called functions, callers, configuration). More is slower and can lower precision. Code, prompts and reply (with thinking) must fit vLLM’s <code>--max-model-len</code>: when they don’t, the app sends less code. New analyses and <em>Run again</em> use it.</div>
+        <div class="form-hint" id="budget-fit" hidden></div>
       </div>
       <div class="col-md-6">
         <label class="form-label" for="f-thinking">Thinking (default for new analyses)</label>

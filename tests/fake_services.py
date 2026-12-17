@@ -356,10 +356,35 @@ vllm.state.cut = {"left": 0, "seen": []}  # replies to cut off at the token limi
 # Streamed replies: seconds between content pieces, requests that hang after the first chunk, and answering plain
 # JSON (a server that ignores "stream").
 vllm.state.stream = {"gap": 0.0, "stall": 0, "plain": False, "requests": 0}
+# The model's context: limit (0: none) and whether /v1/models reports it; prompts count one token per `chars`
+# characters. too_long refuses the next n requests as too long anyway, reporting prompt_tokens.
+vllm.state.context = {"limit": 0, "advertise": False, "chars": 3.2, "too_long": 0, "prompt_tokens": 0}
 
 
 @vllm.get("/v1/models")
-def models(): return {"data": [{"id": "test-model"}]}
+def models():
+    ctx = vllm.state.context
+    model = {"id": "test-model"}
+    if ctx["advertise"] and ctx["limit"]:
+        model["max_model_len"] = ctx["limit"]
+    return {"data": [model]}
+
+
+def _too_long(body: dict):
+    """vLLM's answer to a prompt that, with the reply, doesn't fit in the model's context."""
+    ctx = vllm.state.context
+    prompt = int(sum(len(m["content"]) for m in body["messages"]) / ctx["chars"])
+    if ctx["too_long"] > 0:
+        ctx["too_long"] -= 1
+        prompt = ctx["prompt_tokens"]
+    elif not ctx["limit"] or prompt + body["max_tokens"] <= ctx["limit"]:
+        return None
+    limit = ctx["limit"] or prompt
+    return JSONResponse({"object": "error", "type": "BadRequestError", "code": 400, "message": (
+        f"This model's maximum context length is {limit} tokens. However, you requested {body['max_tokens']} output "
+        f"tokens and your prompt contains at least {prompt + 1} tokens, for a total of at least "
+        f"{prompt + 1 + body['max_tokens']} tokens. Please reduce the length of the input prompt or the number of "
+        "requested output tokens.")}, status_code=400)
 
 
 @vllm.post("/v1/chat/completions")
@@ -370,6 +395,9 @@ async def chat(request: Request):
     try:
         await asyncio.sleep(load["delay"])
         body = await request.json()
+        refused = _too_long(body)
+        if refused is not None:
+            return refused
         reply = await _chat(body)
     finally:
         load["now"] -= 1

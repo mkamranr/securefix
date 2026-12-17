@@ -8,6 +8,22 @@
     state.className = `badge ${h.llm.ok ? 'badge-on' : 'badge-bad'}`;
     state.title = h.llm.detail || '';
     document.getElementById('llm-models').innerHTML = (h.llm.models || []).map(m => `<option value="${esc(m)}">`).join('');
+    const length = h.llm.context_length, fit = document.getElementById('budget-fit');
+    if (length && fit) {
+      // As the analyzer counts: the reply (at least 8192 for a fix), ~6000 of prompt, and code counted up to 1.5x.
+      const budget = document.getElementById('f-budget'), max = document.getElementById('f-max');
+      const show = () => {
+        const room = Math.max(0, Math.floor((length - Math.max(8192, +max.value || 0) - 6000) / 1.5));
+        const over = (+budget.value || 0) > room;
+        fit.hidden = false;
+        fit.textContent = `The model's context is ${length.toLocaleString()} tokens, so about ${room.toLocaleString()} tokens of code fit with this reply limit.` +
+          (over ? ' Findings with more code are sent with less.' : '');
+        fit.classList.toggle('text-warning', over);
+      };
+      budget.addEventListener('input', show);
+      max.addEventListener('input', show);
+      show();
+    }
   } catch (e) {
     state.textContent = 'Unknown';
     state.title = e.message;

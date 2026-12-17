@@ -27,6 +27,30 @@ class _Retry(Exception):
     """A request that stalled, lost its connection or couldn't connect: tried once more before it fails."""
 
 
+class ContextTooLong(LLMError):
+    """vLLM refused the request because the prompt and the reply don't fit in the model's context."""
+    def __init__(self, message: str, limit: int, prompt_tokens: int, reply_tokens: int):
+        super().__init__(message, 400)
+        self.limit, self.prompt_tokens, self.reply_tokens = limit, prompt_tokens, reply_tokens
+
+
+# vLLM: "This model's maximum context length is 262144 tokens. However, you requested 30000 output tokens and your
+# prompt contains at least 232145 tokens, ..." (older versions: "However, you requested 262145 tokens (232145 in the
+# messages, 30000 in the completion)").
+_TOO_LONG = re.compile(r"maximum context length is (\d+) tokens.*?(?:requested (\d+) output tokens and your prompt "
+                       r"contains at least (\d+)|\((\d+) in the messages, (\d+) in the completion\))", re.S)
+
+
+def _context_error(status: int, text: str) -> LLMError:
+    m = _TOO_LONG.search(text)
+    if status != 400 or not m:
+        return LLMError(f"vLLM returned {status}: {text[:500]}", status)
+    limit = int(m[1])
+    reply, prompt = (int(m[2]), int(m[3])) if m[2] else (int(m[5]), int(m[4]))
+    return ContextTooLong(f"The prompt ({prompt} tokens) and the reply ({reply} tokens) don't fit in the model's "
+                          f"context of {limit} tokens.", limit, prompt, reply)
+
+
 class BadReply(LLMError):
     """vLLM answered, but not with usable JSON (e.g. the reply was cut off at the token limit)."""
 
@@ -119,6 +143,12 @@ def _tokenizer():
         return None
 
 
+def count_factor() -> float:
+    """How much more than count_tokens the model may really count: little with the model's tokenizer, up to about
+    1.5 times with the character estimate (long lines, symbols, non-English text)."""
+    return 1.05 if _tokenizer() is not None else 1.5
+
+
 def count_tokens(text: str) -> int:
     tok = _tokenizer()
     if tok is not None:
@@ -153,14 +183,32 @@ class LLMClient:
                                  headers={"Authorization": f"Bearer {self.cfg['api_key']}"})
         # Requests this client (one job) may have open at once; held only around the HTTP call.
         self._slots = threading.BoundedSemaphore(self.cfg["parallel"])
+        self._context_length: int | None = None
+        self._context_checked = False
+
+    def context_length(self) -> int | None:
+        """The model's context in tokens (vLLM's --max-model-len, from /models), or None if vLLM doesn't say."""
+        if not self._context_checked:
+            self._context_checked = True
+            try:
+                r = self.http.get("/models", timeout=10)
+                r.raise_for_status()
+                for m in r.json().get("data", []):
+                    if m.get("id") == self.cfg["model"] and str(m.get("max_model_len") or "").isdigit():
+                        self._context_length = int(m["max_model_len"])
+            except Exception as exc:  # noqa: BLE001 - without it, a too-long prompt is still retried with less code
+                log.warning("Couldn't read the model's context length: %s", exc)
+        return self._context_length
 
     def health(self) -> dict:
         model = self.cfg["model"]
         try:
             r = self.http.get("/models", timeout=10)
             r.raise_for_status()
-            models = [m["id"] for m in r.json().get("data", [])]
-            return {"ok": model in models, "models": models,
+            data = r.json().get("data", [])
+            models = [m["id"] for m in data]
+            length = next((m.get("max_model_len") for m in data if m["id"] == model), None)
+            return {"ok": model in models, "models": models, "context_length": length,
                     "detail": "" if model in models else f"Model {model} isn't served."}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "models": [], "detail": f"Can't reach vLLM at {self.cfg['base_url']}: {exc}"}
@@ -194,7 +242,7 @@ class LLMClient:
             with self.http.stream("POST", "/chat/completions", json=body) as r:
                 if r.status_code >= 400:
                     r.read()
-                    raise LLMError(f"vLLM returned {r.status_code}: {r.text[:500]}", r.status_code)
+                    raise _context_error(r.status_code, r.text)
                 if "text/event-stream" not in r.headers.get("content-type", ""):
                     reply = json.loads(r.read())
                     if usage is not None:

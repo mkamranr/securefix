@@ -15,7 +15,7 @@ the full list. Some model settings can also be changed by administrators on the 
 | `VT_LLM_STRUCTURED_OUTPUT` | `true` to request `response_format: json_schema` from vLLM |
 | `VT_SECRET_KEY` | Master secret for sessions and token encryption. Never change it after first use |
 | `POSTGRES_PASSWORD` | Password of the bundled Postgres |
-| `VT_CONTEXT_TOKEN_BUDGET` | Tokens of code per finding (default 100000; the model's window is larger, but precision drops on very long prompts). Administrators can change it under **Administration › Local model** as *Code per finding* |
+| `VT_CONTEXT_TOKEN_BUDGET` | Tokens of code per finding (default 100000; the model's window is larger, but precision drops on very long prompts). Administrators can change it under **Administration › Local model** as *Code per finding*. Without `VT_TOKENIZER_PATH` the code is counted with an estimate the model may exceed by up to 1.5 times, so the app sends less code when the code (counted that way), about 6000 tokens of prompt and the reply wouldn't fit vLLM's `--max-model-len`; if vLLM still refuses a prompt as too long, it is sent once more with less code |
 | `VT_TRIAGE_VOTES` | Independent triage runs per finding (default 3) |
 | `VT_LLM_MAX_TOKENS` | Longest triage reply in tokens (default 4096, 1024 to 32768). A reply cut off at this limit is retried once with twice as many. The prompt plus the reply must fit the model's context length |
 | `VT_LLM_THINKING` | Default for new analyses: `true` lets a reasoning model (Qwen3) think before it answers, `false` answers directly (default `true`). Users choose per analysis; it is sent to vLLM as `chat_template_kwargs.enable_thinking`. Thinking uses part of `VT_LLM_MAX_TOKENS` |
@@ -23,7 +23,7 @@ the full list. Some model settings can also be changed by administrators on the 
 | `VT_LLM_TIMEOUT_S` | Longest time vLLM may send nothing while answering (default 900 seconds, 10 to 3600): waiting in its queue, or stalled. Replies are streamed, so a long reply that keeps arriving is never cut off by it. A stalled request is retried once, then the finding fails with *vLLM sent nothing for N s* |
 | `VT_WORKER_THREADS` | Analysis jobs each worker container runs in parallel (default 2) |
 | `VT_CA_BUNDLE_IN_CONTAINER` | CA bundle path inside the containers (default `/certs/ca.pem`, mounted from `certs/ca.pem`) |
-| `VT_TOKENIZER_PATH` | Tokenizer directory for exact token counts (image built with `INSTALL_TOKENIZER=1`; mount the files) |
+| `VT_TOKENIZER_PATH` | Tokenizer directory for exact token counts (image built with `INSTALL_TOKENIZER=1`; mount the files). With it, more of the model's context can be used for code |
 | `VT_CWE_XML` | MITRE CWE catalogue added to prompts, e.g. `/opt/rules/cwec_v4.15.xml` (optional) |
 | `HTTP_PORT` | Host port the app is published on over plain HTTP (default 8080) |
 | `VT_COOKIE_SECURE` | `false` for plain HTTP; `true` behind the HTTPS proxy |

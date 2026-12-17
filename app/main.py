@@ -1008,32 +1008,59 @@ def analyze_page(request: Request, user: User = Depends(current_user)):
 
 @app.get("/history", response_class=HTMLResponse)
 def history_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db),
-                 scope: str = "mine", all: int = 0):
+                 scope: str = "mine", all: int = 0, project: str = "", page: int = 1):
     """mine: analyses the user started. shared: other users' analyses of projects where the user is at least
-    Developer in GitLab (read-only). all: every analysis (administrators)."""
+    Developer in GitLab (read-only). all: every analysis (administrators). project filters by project path (any part
+    of it); the list is shown HISTORY_PAGE at a time."""
     if all:
         scope = "all"
     if scope not in ("mine", "shared", "all") or (scope == "all" and not user.is_admin):
         scope = "mine"
-    q = select(AnalysisJob).order_by(AnalysisJob.id.desc()).limit(200)
-    shared_error = ""
+    project = project.strip()[:200]
+    q = select(AnalysisJob)
     if scope == "mine":
-        jobs = db.scalars(q.where(AnalysisJob.user_id == user.id)).all()
-    elif scope == "all":
-        jobs = db.scalars(q).all()
-    elif not user.gitlab_token_enc:
-        jobs, shared_error = [], "token"
-    else:
-        others = db.scalars(q.where(AnalysisJob.user_id != user.id)).all()
+        q = q.where(AnalysisJob.user_id == user.id)
+    elif scope == "shared":
+        q = q.where(AnalysisJob.user_id != user.id)
+    projects = sorted(db.scalars(q.with_only_columns(AnalysisJob.project_path).distinct()).all())
+    if project:
+        escaped = project.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        q = q.where(AnalysisJob.project_path.ilike(f"%{escaped}%", escape="\\"))
+    q = q.order_by(AnalysisJob.id.desc())
+    shared_error, page = "", max(1, page)
+    if scope == "shared" and not user.gitlab_token_enc:
+        jobs, total, shared_error, projects = [], 0, "token", []
+    elif scope == "shared":
+        others = db.scalars(q.limit(HISTORY_SHARED_MAX)).all()
         with gitlab_for(user) as gl:  # one GitLab check per project, cached
             allowed = {pid for pid in {j.project_id for j in others} if _can_view_project(user, pid, gl)}
-        jobs = [j for j in others if j.project_id in allowed]
+        visible = [j for j in others if j.project_id in allowed]
+        projects = sorted({j.project_path for j in visible}) if not project else projects
+        total = len(visible)
+        page = min(page, max(1, -(-total // HISTORY_PAGE)))
+        jobs = visible[(page - 1) * HISTORY_PAGE:page * HISTORY_PAGE]
+    else:
+        total = db.scalar(select(func.count()).select_from(q.order_by(None).subquery())) or 0
+        page = min(page, max(1, -(-total // HISTORY_PAGE)))
+        jobs = db.scalars(q.offset((page - 1) * HISTORY_PAGE).limit(HISTORY_PAGE)).all()
     counts = {}
     for job_id, verdict, n in db.execute(select(Finding.job_id, Finding.verdict, func.count())
                                          .where(Finding.job_id.in_([j.id for j in jobs]))
                                          .group_by(Finding.job_id, Finding.verdict)):
         counts.setdefault(job_id, {})[verdict or "other"] = n
-    return render(request, "history.html", user, jobs=jobs, counts=counts, scope=scope, shared_error=shared_error)
+    pages = max(1, -(-total // HISTORY_PAGE))
+
+    def link(n):
+        return "/history?" + urlencode({k: v for k, v in (("scope", scope if scope != "mine" else ""),
+                                                           ("project", project), ("page", n if n > 1 else "")) if v})
+    return render(request, "history.html", user, jobs=jobs, counts=counts, scope=scope, shared_error=shared_error,
+                  project=project, projects=projects, page=page, pages=pages, total=total,
+                  first=(page - 1) * HISTORY_PAGE + 1, prev_link=link(page - 1) if page > 1 else "",
+                  next_link=link(page + 1) if page < pages else "")
+
+
+HISTORY_PAGE = 25  # analyses per History page
+HISTORY_SHARED_MAX = 1000  # other users' analyses checked against GitLab for Shared with me
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)

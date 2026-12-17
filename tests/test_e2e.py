@@ -1041,6 +1041,17 @@ def test_shared_analysis_is_read_only(client, fake_services):
         assert f"/jobs/{job_id}\"" not in dave.get("/history").text  # Mine: only dave's own
         shared = dave.get("/history?scope=shared").text
         assert f"/jobs/{job_id}\"" in shared and "alice" in shared
+        from app.db import SessionLocal, User
+        with SessionLocal() as db:  # with a name (from Windows or GitLab sign-in), the name is shown, not the login
+            db.query(User).filter(User.username == "alice").update({"display_name": "Alice Example"})
+            db.commit()
+        try:
+            assert '<td title="alice">Alice Example</td>' in dave.get("/history?scope=shared").text
+            assert "started by Alice Example" in dave.get(f"/jobs/{job_id}").text
+        finally:
+            with SessionLocal() as db:
+                db.query(User).filter(User.username == "alice").update({"display_name": None})
+                db.commit()
         everyone = dave.get("/history?scope=all").text  # not an admin: back to Mine
         assert 'aria-current="page">Mine' in everyone and "?scope=all" not in everyone
         page = dave.get(f"/jobs/{job_id}")
@@ -1203,6 +1214,54 @@ def test_code_budget_per_analysis(client, fake_services, monkeypatch):
     job = run(again)
     assert calls == [] and all(f["copied_from"]["job"] == big for f in job["findings"])
     client.post("/admin/llm/reset", data={"csrf": token})
+
+
+def test_code_fits_the_model_context(client, fake_services, monkeypatch):
+    """The code per finding is cut so the prompt and the reply fit in the model's context: up front when vLLM reports
+    its context length, and once more when vLLM still refuses the prompt as too long."""
+    from app import analyzer
+    from app.analyzer import JobRunner
+    from app.db import Finding, SessionLocal
+    from app.llm_client import ContextTooLong, _context_error
+    ctx = fake_services.vllm.state.context
+    h = {"X-CSRF-Token": csrf(client, "/")}
+
+    err = _context_error(400, "This model's maximum context length is 262144 tokens. However, you requested 30000 "
+                              "output tokens and your prompt contains at least 232145 tokens, for a total of ...")
+    assert isinstance(err, ContextTooLong) and (err.limit, err.reply_tokens, err.prompt_tokens) == (262144, 30000, 232145)
+    err = _context_error(400, "This model's maximum context length is 32768 tokens. However, you requested 40000 "
+                              "tokens (32000 in the messages, 8000 in the completion).")
+    assert isinstance(err, ContextTooLong) and (err.limit, err.reply_tokens, err.prompt_tokens) == (32768, 8000, 32000)
+    assert not isinstance(_context_error(400, "bad schema"), ContextTooLong)
+
+    def run():
+        _forget_results()
+        job_id = _new_job(client, h, fake_services)
+        JobRunner(job_id).run()
+        with SessionLocal() as db:
+            return [(f.status, f.error, f.context_tokens, f.llm_log) for f in
+                    db.query(Finding).filter(Finding.job_id == job_id)]
+
+    try:
+        # vLLM reports 18692 tokens: 8192 of reply, 6000 of prompt and 3000 × 1.5 of code
+        ctx.update(limit=18692, advertise=True)
+        found = run()
+        assert found and all(s == "done" and 0 < t <= 3000 for s, _, t, _ in found)
+        assert all("Code limited to 3,000 tokens" in log[0]["note"] for *_, log in found)
+
+        # vLLM doesn't report it, and refuses the first prompts: they're sent again with less code
+        monkeypatch.setattr(analyzer, "MIN_CODE_TOKENS", 1)
+        ctx.update(limit=0, advertise=False, too_long=3, prompt_tokens=100000 - 8192 - 6000)
+        found = run()
+        assert all(s == "done" for s, *_ in found)
+        assert any("Code limited" in (log[0].get("note") or "") for *_, log in found)  # the refused one(s)
+
+        ctx.update(too_long=99)  # never fits: the finding fails and says what to change
+        found = run()
+        assert found and all(s == "error" and "doesn't fit in the model's context" in e and "Code per finding" in e
+                             for s, e, *_ in found)
+    finally:
+        ctx.update(limit=0, advertise=False, too_long=0, prompt_tokens=0)
 
 
 # ---------------------------------------------------------------- Sign in with GitLab
@@ -1693,3 +1752,24 @@ def test_project_path_rules():
     assert slugify("Tools.git.atom") == "tools"
     assert check_name("Billing API") is None and check_name("_internal") is None
     assert check_name("") and check_name("-x") and check_name("!!!")
+
+
+def test_history_search_and_pages(client):
+    """History filters by any part of the project path (% and _ are literal) and shows 25 analyses a page."""
+    from app.db import AnalysisJob, SessionLocal, User
+    with SessionLocal() as db:
+        me = db.query(User).filter(User.is_admin.is_(True)).order_by(User.id).first()
+        db.add_all([AnalysisJob(user_id=me.id, project_id=4242, project_path="ops/pager_duty", branch="main",
+                                sha="c" * 40, default_branch="main", severities=["high"], status="done")
+                    for _ in range(30)])
+        db.commit()
+    page = client.get("/history", params={"project": "pager_d"}).text
+    assert "1–25 of 30 analyses matching “pager_d”" in page and "Page 1 of 2" in page
+    assert page.count("<td>ops/pager_duty</td>") == 25 and 'href="/history?project=pager_d&amp;page=2"' in page
+    page = client.get("/history", params={"project": "pager_d", "page": 2}).text
+    assert "26–30 of 30" in page and page.count("<td>ops/pager_duty</td>") == 5 and 'rel="prev"' in page
+    assert "Page 2 of 2" in client.get("/history", params={"project": "pager_d", "page": 99}).text
+    assert "No analyses of a project matching" in client.get("/history", params={"project": "pager%d"}).text
+    assert '<option value="ops/pager_duty">' in client.get("/history").text
+    everyone = client.get("/history", params={"scope": "all", "project": "PAGER"}).text
+    assert "of 30 analyses" in everyone and 'name="scope" value="all"' in everyone

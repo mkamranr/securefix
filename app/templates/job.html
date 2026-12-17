@@ -7,7 +7,7 @@
     <div>
       <div class="page-pretitle"><a href="/history">History</a> › Analysis #{{ job.id }}</div>
       <h1 class="page-title"><span id="job-project">{{ job.project_path }}</span></h1>
-      <p class="text-secondary">Branch <strong>{{ job.branch }}</strong> at <code>{{ job.sha[:8] }}</code> · started by {{ job.user.username }} {{ job.created_at | ago }}</p>
+      <p class="text-secondary">Branch <strong>{{ job.branch }}</strong> at <code>{{ job.sha[:8] }}</code> · started by {{ job.user.display_name or job.user.username }} {{ job.created_at | ago }}</p>
       <p class="text-secondary">Severities analyzed: {% for s in (job.severities or ['all']) %}<span class="sev sev-{{ s }}">{{ s }}</span> {% endfor %}
         · Model thinking: <span class="chip-think chip-think-{{ job.thinking or 'on' }}">{{ (job.thinking or 'on') | capitalize }}</span>
         · Code per finding: up to {{ "{:,}".format(job.budget) }} tokens</p>
@@ -21,7 +21,7 @@
       <a id="download-report" class="btn btn-primary" href="/jobs/{{ job.id }}/report.xlsx" download hidden>{{ icon('file-spreadsheet', 'i me-2') }}Excel report</a>
     </div>
   </header>
-  {% if not can_act %}<p class="alert alert-info" role="note"><strong>Read-only:</strong> started by {{ job.user.username }}. You can view the results and download the Excel report. To act on findings, use <em>Run again</em> to start your own analysis.</p>{% endif %}
+  {% if not can_act %}<p class="alert alert-info" role="note"><strong>Read-only:</strong> started by {{ job.user.display_name or job.user.username }}. You can view the results and download the Excel report. To act on findings, use <em>Run again</em> to start your own analysis.</p>{% endif %}
   <p id="job-progress" class="job-progress" role="status" aria-live="polite">{{ job.progress }}</p>
   <p id="job-error" class="alert alert-danger" role="alert" hidden></p>
   <div id="summary" class="summary" hidden></div>

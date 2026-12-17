@@ -376,3 +376,7 @@ body.auth { min-height: 100vh;
   .counts { grid-template-columns: repeat(3, 1fr); }
 }
 .sf-nav-button { width: calc(100% - 1.2rem); background: none; border: 0; text-align: start; }
+
+/* History: project search and page links */
+.history-search { display: flex; gap: .5rem; max-width: 36rem; }
+.history-pages { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }

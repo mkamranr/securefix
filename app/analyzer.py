@@ -18,10 +18,13 @@ from .config import settings
 from .context_builder import ContextBuilder, read_lines
 from .db import AnalysisJob, Finding, ProjectConfig, SessionLocal, User, utcnow
 from .gitlab_client import GitLabClient, GitLabError
-from .llm_client import BadReply, LLMClient, LLMError
+from .llm_client import BadReply, ContextTooLong, LLMClient, LLMError, count_factor
 from .patcher import EditError, apply_edits, unified_diff, validate
 
 log = logging.getLogger(__name__)
+
+PROMPT_OVERHEAD = 6000  # tokens of instructions, finding description, CWE text and triage result around the code
+MIN_CODE_TOKENS = 1000  # less code than this isn't worth sending
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "unknown": 5}
 SEVERITIES = list(SEVERITY_ORDER)
 DEFAULT_SEVERITIES = ["critical", "high"]  # what a new analysis covers unless the user picks others
@@ -395,7 +398,44 @@ class JobRunner:
             return self.fix_confirmed(f, db)
         if self._copy_earlier(f, db):
             return
-        ctx = ContextBuilder(self.workdir, self.budget).build(f)
+        self._fitting(f, lambda budget: self._triage(f, db, budget))
+
+    # ---------------------------------------------------------------- fitting the model's context
+    def _reply_tokens(self) -> int:
+        return max(8192, self.llm.cfg["max_tokens"])  # the largest reply asked for (the fix)
+
+    def _fit_budget(self) -> int:
+        """The analysis's code budget, lowered so the code, the prompt and the reply fit in the model's context.
+        The budget is counted with count_tokens, which may count less than the model does."""
+        length = self.llm.context_length()
+        if not length:
+            return self.budget
+        room = int((length - self._reply_tokens() - PROMPT_OVERHEAD) / count_factor())
+        return min(self.budget, max(room, MIN_CODE_TOKENS))
+
+    def _fitting(self, f: Finding, run):
+        """Runs run(budget). If vLLM still finds the prompt too long, runs it once more with the code cut to fit."""
+        budget = self._fit_budget()
+        for attempt in (1, 2):
+            try:
+                run(budget)
+                break
+            except ContextTooLong as exc:
+                room = exc.limit - max(exc.reply_tokens, self._reply_tokens()) - PROMPT_OVERHEAD
+                # scale the code that was sent by how much of the prompt has to go, with a margin
+                smaller = int(min(budget, f.context_tokens or budget) * room / exc.prompt_tokens * 0.9)
+                if attempt == 2 or smaller < MIN_CODE_TOKENS:
+                    raise LLMError(f"The code for this finding doesn't fit in the model's context: {exc} Lower Code "
+                                   "per finding or Max tokens per reply on the Admin page, then retry the "
+                                   "failed findings.") from exc
+                log.warning("%s Retrying finding %s with %s tokens of code.", exc, f.id, smaller)
+                budget = smaller
+        if budget < self.budget:
+            f.llm_log = [{"note": f"Code limited to {budget:,} tokens (Code per finding is {self.budget:,}), so the "
+                                  "prompt and the reply fit in the model's context."}] + list(f.llm_log or [])
+
+    def _triage(self, f: Finding, db, budget: int):
+        ctx = ContextBuilder(self.workdir, budget).build(f)
         f.context_files, f.context_tokens, f.injection_suspected = ctx.files, ctx.tokens, ctx.injection_suspected
         if not ctx.chunks:
             f.status, f.verdict = "done", "needs_review"
@@ -487,7 +527,10 @@ class JobRunner:
     def fix_confirmed(self, f: Finding, db):
         """A person confirmed a Needs review finding as real: write and validate its fix without triaging again.
         The runs' verdicts and reasoning stay as they were, so the disagreement remains visible."""
-        ctx = ContextBuilder(self.workdir, self.budget).build(f)
+        self._fitting(f, lambda budget: self._fix_confirmed(f, db, budget))
+
+    def _fix_confirmed(self, f: Finding, db, budget: int):
+        ctx = ContextBuilder(self.workdir, budget).build(f)
         f.context_files, f.context_tokens, f.injection_suspected = ctx.files, ctx.tokens, ctx.injection_suspected
         logs = list(f.llm_log or [])
         if not ctx.chunks:
