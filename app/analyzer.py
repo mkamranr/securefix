@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 
 PROMPT_OVERHEAD = 6000  # tokens of instructions, finding description, CWE text and triage result around the code
 MIN_CODE_TOKENS = 1000  # less code than this isn't worth sending
+NO_ROOM = ("The code for this finding doesn't fit in the model's context: not even the finding's own lines fit in "
+           "{budget:,} tokens. Lower Code per finding or Max tokens per reply on the Admin page, then use Run again.")
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "unknown": 5}
 SEVERITIES = list(SEVERITY_ORDER)
 DEFAULT_SEVERITIES = ["critical", "high"]  # what a new analysis covers unless the user picks others
@@ -426,8 +428,8 @@ class JobRunner:
                 smaller = int(min(budget, f.context_tokens or budget) * room / exc.prompt_tokens * 0.9)
                 if attempt == 2 or smaller < MIN_CODE_TOKENS:
                     raise LLMError(f"The code for this finding doesn't fit in the model's context: {exc} Lower Code "
-                                   "per finding or Max tokens per reply on the Admin page, then retry the "
-                                   "failed findings.") from exc
+                                   "per finding or Max tokens per reply on the Admin page, then use Run again (Retry "
+                                   "failed keeps this analysis's code budget).") from exc
                 log.warning("%s Retrying finding %s with %s tokens of code.", exc, f.id, smaller)
                 budget = smaller
         if budget < self.budget:
@@ -437,6 +439,8 @@ class JobRunner:
     def _triage(self, f: Finding, db, budget: int):
         ctx = ContextBuilder(self.workdir, budget).build(f)
         f.context_files, f.context_tokens, f.injection_suspected = ctx.files, ctx.tokens, ctx.injection_suspected
+        if not ctx.chunks and ctx.truncated:
+            raise LLMError(NO_ROOM.format(budget=budget))
         if not ctx.chunks:
             f.status, f.verdict = "done", "needs_review"
             f.reasoning = f"The file {f.file} couldn't be read at this commit, so the finding wasn't analyzed."
@@ -533,6 +537,8 @@ class JobRunner:
         ctx = ContextBuilder(self.workdir, budget).build(f)
         f.context_files, f.context_tokens, f.injection_suspected = ctx.files, ctx.tokens, ctx.injection_suspected
         logs = list(f.llm_log or [])
+        if not ctx.chunks and ctx.truncated:
+            raise LLMError(NO_ROOM.format(budget=budget))
         if not ctx.chunks:
             f.status, f.error = "done", f"The file {f.file} couldn't be read at this commit, so no fix was written."
             return
