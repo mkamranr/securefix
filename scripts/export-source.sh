@@ -3,8 +3,8 @@
 #   dist/<name>.bundle and dist/<name>.bundle.sha256
 #
 # Usage: scripts/export-source.sh <name> <refs...>
-#   whole repo:       scripts/export-source.sh securefix-1.2.0-p14 main feature/analyze-selected v1.2.0
-#   later, new work:  scripts/export-source.sh securefix-1.2.0-p15 main..feature/next-change
+#   whole repo:       scripts/export-source.sh securefix-1.2.21 main v1.2.0 v1.2.17 v1.2.18 v1.2.19 v1.2.20 v1.2.21
+#   a release:        scripts/export-source.sh securefix-1.2.21-since-1.2.20 v1.2.20..release/1.2.21 v1.2.21
 # In the air gap: git clone <name>.bundle (first time), or git fetch <name>.bundle <branch>:<branch>.
 # See docs/deployment.md, "Automatic deploy with GitLab CI/CD".
 set -euo pipefail
