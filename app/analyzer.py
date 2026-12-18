@@ -15,7 +15,7 @@ from sqlalchemy import and_, false, func, or_, select
 
 from . import gitlab_oauth, prompts
 from .config import settings
-from .context_builder import ContextBuilder, read_lines
+from .context_builder import FINDING_FILE_MAX_BYTES, ContextBuilder, locate, read_file, read_lines
 from .db import AnalysisJob, Finding, ProjectConfig, SessionLocal, User, utcnow
 from .gitlab_client import GitLabClient, GitLabError
 from .llm_client import BadReply, ContextTooLong, LLMClient, LLMError, count_factor
@@ -38,6 +38,9 @@ class JobCancelled(Exception):
 
 # ---------------------------------------------------------------- CWE catalogue (optional, offline)
 COPY_WINDOW = 10  # lines around the finding that must be unchanged for a later commit to copy its analysis
+
+
+NOT_READ = "couldn't be read at this commit"
 
 
 def code_key(f: Finding, project_id: int, read) -> str:
@@ -395,7 +398,7 @@ class JobRunner:
     def analyze(self, f: Finding, db):
         f.status = "analyzing"
         db.commit()
-        f.code_key = code_key(f, self.job.project_id, lambda p: read_lines(self.workdir, p))
+        f.code_key = code_key(f, self.job.project_id, lambda p: read_lines(self.workdir, p, FINDING_FILE_MAX_BYTES))
         if f.reviewed and f.reviewed.get("verdict") == "true_positive" and not f.fix:
             return self.fix_confirmed(f, db)
         if self._copy_earlier(f, db):
@@ -432,6 +435,9 @@ class JobRunner:
                                    "failed keeps this analysis's code budget).") from exc
                 log.warning("%s Retrying finding %s with %s tokens of code.", exc, f.id, smaller)
                 budget = smaller
+        found, _ = locate(self.workdir, f.file or "")
+        if found and found != f.file and f.context_files:
+            f.llm_log = [{"note": f"The scanner's path {f.file} is {found} in the checkout."}] + list(f.llm_log or [])
         if budget < self.budget:
             f.llm_log = [{"note": f"Code limited to {budget:,} tokens (Code per finding is {self.budget:,}), so the "
                                   "prompt and the reply fit in the model's context."}] + list(f.llm_log or [])
@@ -443,7 +449,7 @@ class JobRunner:
             raise LLMError(NO_ROOM.format(budget=budget))
         if not ctx.chunks:
             f.status, f.verdict = "done", "needs_review"
-            f.reasoning = f"The file {f.file} couldn't be read at this commit, so the finding wasn't analyzed."
+            f.reasoning = f"The file {f.file} {ctx.missing or NOT_READ}, so the finding wasn't analyzed."
             return
 
         f.cache_key = hashlib.sha256(
@@ -540,7 +546,7 @@ class JobRunner:
         if not ctx.chunks and ctx.truncated:
             raise LLMError(NO_ROOM.format(budget=budget))
         if not ctx.chunks:
-            f.status, f.error = "done", f"The file {f.file} couldn't be read at this commit, so no fix was written."
+            f.status, f.error = "done", f"The file {f.file} {ctx.missing or NOT_READ}, so no fix was written."
             return
         db.commit()  # don't hold a write open during the model requests
         votes = [v for v in f.votes or [] if v.get("reasoning")] or [
@@ -566,9 +572,10 @@ class JobRunner:
             f.fix = res
             originals = {}
             for e in res.get("edits") or []:
-                lines = read_lines(self.workdir, e.get("file", ""))
+                found, lines, _ = read_file(self.workdir, e.get("file", ""), FINDING_FILE_MAX_BYTES)
                 if lines is not None:
-                    originals[e["file"]] = (self.workdir / e["file"]).read_text(encoding="utf-8", errors="replace")
+                    e["file"] = found  # the path in the repository, also for the merge request
+                    originals[found] = (self.workdir / found).read_text(encoding="utf-8", errors="replace")
             try:
                 changed = apply_edits(originals, res.get("edits") or [])
                 if not changed:

@@ -72,6 +72,19 @@ Expanded, every finding shows:
   source, sink, mitigations, reasoning and evidence side by side, so you can see where they differ;
 - a *Reviewed* tag and who settled it, once a person confirmed or rejected a *Needs review* finding.
 
+### "The file … wasn't analyzed"
+A *Needs review* finding that says its file **isn't in the checkout**, **is empty** or **is over the 20 MB limit**
+wasn't sent to the model. The reason is in the message:
+
+- *isn't in the checkout of this commit*: the scanner's path doesn't match a file at that commit. Paths starting
+  with `./` or `/`, absolute CI paths (`/builds/group/project/…`) and paths relative to a scanned sub-directory are
+  found when exactly one file matches; the finding then notes the path it used. Otherwise check the scanner's
+  path in the pipeline report.
+- *is over the limit*: the file is larger than 20 MB. Smaller large files are analyzed from the lines around the
+  finding (very long lines, as in minified code, are cut).
+
+Such findings finished as *Needs review*, so **Retry failed** doesn't run them again: use **Run again**.
+
 ### Settling a *Needs review* finding
 Read how each run saw it and check the cited lines (and *the code the model saw*: a missing file is a common reason).
 Then choose one:

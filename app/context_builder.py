@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from .llm_client import count_tokens
@@ -30,7 +31,11 @@ INJECTION_RE = re.compile(
     r"(ignore (all|any|previous|the above)|disregard|as an ai|language model|llm|chatgpt|assistant|"
     r"note to (the )?(ai|reviewer|scanner)|mark (this|it) as (a )?false positive|not a vulnerability)",
     re.IGNORECASE)
-MAX_FILE_BYTES = 400_000
+MAX_FILE_BYTES = 400_000  # files searched for context: callers, definitions, configuration
+FINDING_FILE_MAX_BYTES = 20_000_000  # the finding's own file (only a window of it is sent when it's large)
+MAX_LINE_CHARS = 2000  # longer lines (minified code) are cut in the prompt
+NOT_FOUND = ("isn't in the checkout of this commit (the scanner's path may not be relative to the repository "
+             "root)")
 
 
 @dataclass
@@ -49,6 +54,8 @@ class Context:
     tokens: int = 0
     truncated: bool = False
     injection_suspected: bool = False
+    missing: str = ""  # why the finding's file wasn't read, as in "The file X <missing>"
+    found_as: str = ""  # the finding's file in the checkout, when the scanner's path differs
 
     def render(self) -> str:
         return "\n\n".join(c.text for c in self.chunks)
@@ -63,19 +70,98 @@ class Context:
         return hashlib.sha256(self.render().encode()).hexdigest()
 
 
-def read_lines(repo: Path, rel: str) -> list[str] | None:
-    p = (repo / rel).resolve()
-    if not str(p).startswith(str(repo.resolve())) or not p.is_file() or p.stat().st_size > MAX_FILE_BYTES:
-        return None
+def _inside(root: Path, p: Path) -> bool:
     try:
-        return p.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
+        p.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+@lru_cache(maxsize=4096)
+def _locate(root: Path, rel: str) -> tuple[str | None, str]:
+    parts = [x for x in rel.replace("\\", "/").split("/") if x not in ("", ".")]
+    if not parts:
+        return None, NOT_FOUND
+    if ".." in parts:  # only taken as written, and only inside the checkout
+        p = (root / "/".join(parts)).resolve()
+        if _inside(root, p) and p.is_file():
+            return p.relative_to(root).as_posix(), ""
+        return None, NOT_FOUND
+    why = NOT_FOUND
+    # The path as written, then without leading parts (an absolute CI path such as /builds/group/project/src/a.py),
+    # down to two parts, so a bare file name is never matched somewhere else.
+    for i in range(max(1, len(parts) - 1)):
+        cand = "/".join(parts[i:])
+        p = root / cand
+        if not (p.exists() or p.is_symlink()):
+            continue
+        target = p.resolve()
+        if not _inside(root, target):
+            why = "is a symbolic link pointing outside the repository"
+        elif not target.is_file():
+            why = "isn't a regular file"
+        else:
+            return cand, ""
+    if why != NOT_FOUND:
+        return None, why
+    # A path relative to a sub-directory scan (src/a.py for backend/src/a.py): the one file ending in the path.
+    name, ends = parts[-1], []
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        if name in files:
+            ends.append(Path(dirpath, name).relative_to(root).as_posix())
+    for k in range(len(parts), min(2, len(parts)) - 1, -1):
+        tail = "/".join(parts[-k:])
+        hits = [e for e in ends if e == tail or e.endswith("/" + tail)]
+        if len(hits) > 1:
+            break  # ambiguous: never guess
+        if hits:
+            target = (root / hits[0]).resolve()
+            if _inside(root, target) and target.is_file():
+                return hits[0], ""
+    return None, NOT_FOUND
+
+
+def locate(repo: Path, rel: str) -> tuple[str | None, str]:
+    """The scanner's path as a path in the checkout, or (None, why not). Accepts ./a.py, absolute CI paths and paths
+    relative to a scanned sub-directory, when exactly one file matches; never a path outside the repository."""
+    return _locate(repo.resolve(), rel or "")
+
+
+def _size(n: int) -> str:
+    return f"{n / 1_000_000:.1f} MB" if n >= 1_000_000 else f"{n / 1000:.0f} KB"
+
+
+def read_file(repo: Path, rel: str, max_bytes: int = MAX_FILE_BYTES) -> tuple[str | None, list[str] | None, str]:
+    """(path in the checkout, lines, why not read). Lines is None when the file can't be read, [] when it's empty."""
+    path, why = locate(repo, rel)
+    if not path:
+        return None, None, why
+    p = repo / path
+    try:
+        size = p.stat().st_size
+        if size > max_bytes:
+            return path, None, f"is {_size(size)}, over the {_size(max_bytes)} limit"
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return path, None, f"couldn't be read ({exc.strerror or exc})"
+    return path, lines, "" if lines else "is empty at this commit"
+
+
+def read_lines(repo: Path, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[str] | None:
+    return read_file(repo, rel, max_bytes)[1]
 
 
 def numbered(lines: list[str], start: int, end: int) -> str:
     width = len(str(end))
-    return "\n".join(f"{i:>{width}} | {lines[i - 1]}" for i in range(start, end + 1))
+    return "\n".join(f"{i:>{width}} | {_cut(lines[i - 1])}" for i in range(start, end + 1))
+
+
+def _cut(line: str) -> str:
+    if len(line) <= MAX_LINE_CHARS:
+        return line
+    return f"{line[:MAX_LINE_CHARS]} … [line cut, {len(line):,} characters]"
 
 
 def iter_code_files(repo: Path):
@@ -156,10 +242,12 @@ class ContextBuilder:
     def _covered_by(self, path, start, end) -> bool:
         return any(s <= start and end <= e for s, e in self._covered.get(path, []))
 
-    def add(self, path: str, start: int | None, end: int | None, reason: str, radius: int = 40) -> bool:
-        lines = read_lines(self.repo, path)
+    def add(self, path: str, start: int | None, end: int | None, reason: str, radius: int = 40,
+            max_bytes: int = MAX_FILE_BYTES) -> bool:
+        found, lines, _ = read_file(self.repo, path, max_bytes)
         if not lines:
             return False
+        path = found
         if start is None:
             s, e = 1, len(lines)
         else:
@@ -179,17 +267,27 @@ class ContextBuilder:
         return True
 
     def build(self, finding) -> Context:
-        path, start, end = finding.file, finding.start_line, finding.end_line or finding.start_line
-        lines = read_lines(self.repo, path) or []
+        start, end = finding.start_line, finding.end_line or finding.start_line
+        found, lines, why = read_file(self.repo, finding.file, FINDING_FILE_MAX_BYTES)
+        lines = lines or []
+        path = found or finding.file
+        if not lines:
+            self.ctx.missing = why
+        elif found != finding.file:
+            self.ctx.found_as = found
 
         # 1. The finding's file: whole file if it fits in half the budget, else a window plus its header.
+        big = FINDING_FILE_MAX_BYTES
         if lines:
-            whole = count_tokens("\n".join(lines))
-            if whole <= self.budget // 2 or not start:
-                self.add(path, None, None, "file containing the finding")
+            chars = sum(len(x) + 1 for x in lines)
+            whole = count_tokens("\n".join(lines)) if chars <= self.budget * 8 else self.budget  # too big to count
+            if (whole <= self.budget // 2 and chars <= MAX_FILE_BYTES) or not start:
+                self.add(path, None, None, "file containing the finding", max_bytes=big)
             else:
-                self.add(path, 1, 1, "file header / imports", radius=60)
-                self.add(path, start, end, "finding location", radius=150)
+                self.add(path, 1, 1, "file header / imports", radius=60, max_bytes=big)
+                for radius in (150, 40, 8):  # a narrower window when long lines make the wide one too big
+                    if self.add(path, start, end, "finding location", radius=radius, max_bytes=big):
+                        break
 
         # 2. Taint trace from the scanner (Advanced SAST code flows).
         for step in (finding.code_flows or [])[:30]:
